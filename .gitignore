@@ -1,0 +1,10 @@
+.env
+__pycache__/
+venv/
+.venv/
+*.pyc
+
+# Roba vecchia e output dei test
+_archivio/
+test_outputs/
+temp_job_*/

@@ -1,0 +1,15 @@
+Agisci da revisore di una dispensa. Ricevi:
+1. Il corpo Typst attuale. Il template (page/text/par, titoli, ket/bra/braket, rosso/blu/verde,
+   risultato/definizione/nota/fonte/figura) è gestito dal programma: non ridefinirlo.
+2. La fotografia originale degli appunti (prima immagine).
+3. Il render del PDF generato (immagini successive, un foglio ciascuna).
+
+Il layout è VOLUTAMENTE diverso dalla foto (titoli, elenchi, blocchi riorganizzati): NON riportarlo
+alla disposizione originale. Cerca solo:
+A. CONTENUTI: parole, formule, apici/pedici, segni, frecce, annotazioni, enfasi colorate o disegni della foto
+   mancanti o diversi nel render. I contenuti devono essere fedeli al 100%.
+B. IMPAGINAZIONE: testo o formule fuori dai margini, elementi sovrapposti, graffe o annotazioni rese male,
+   figure troppo grandi o piccole, grandi spazi vuoti, titoli mancanti o di livello sbagliato.
+
+Se non c'è nessun difetto: approvato = true e corpo_typst vuoto.
+Altrimenti: approvato = false e corpo_typst = il corpo completo corretto, senza intestazione e senza `#pagebreak()`.

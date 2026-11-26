@@ -1,455 +1,560 @@
-import os 
+"""Motore di digitalizzazione appunti: testo, formule e disegni -> Typst -> PDF.
+
+Pipeline per ogni pagina (le pagine girano in parallelo):
+  1. Mathpix (testo + formule) e Gemini (riquadri dei disegni) in parallelo
+  2. ritaglio dei disegni + vettorializzazione SVG in parallelo
+  3. Gemini impagina la pagina come dispensa -> JSON {numero pagina, corpo Typst}
+  4. compilazione della singola pagina: correzioni deterministiche, self-healing
+     solo sulla finestra dell'errore, un controllo visivo finale
+Infine le pagine vengono unite in documento_finale.typ e compilate.
+
+Moduli collegati:
+  comune.py            configurazione, client Gemini con retry/backoff, logging
+  correzioni_typst.py  correzioni deterministiche del codice Typst
+  prompts/*.txt        testi dei prompt
+"""
+
 import base64
-import requests
 import json
-from datetime import datetime
-import subprocess
+import os
+import re
+import threading
 import time
 import uuid
-import shutil
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+
 import pymupdf
-import re
-from google import genai  
-from PIL import Image
-from dotenv import load_dotenv
+import requests
+from PIL import Image, ImageOps
+from pydantic import BaseModel
 
-# SELF HEALING SETTING riga 290 circa
+from comune import (
+    BASE_DIR, CARTELLA_OUTPUT, CODICI_RITENTABILI, FILE_LOG, TENTATIVI_API,
+    attesa_backoff, carica_prompt, chiedi_gemini, configura_log, estrai_blocco_codice, log,
+)
+from correzioni_typst import normalizza_corpo
+from memoria_regole import MemoriaRegole, carica_regole
+from memoria_riparazioni import MemoriaRiparazioni
+from trainer_memoria import conta_log_da_processare, consolida_regole, estrai_regole
+from typst_utils import INTESTAZIONE, MARCATORE_CORPO, compila, messaggio_errore
 
-# Caricamento sicuro delle chiavi
-load_dotenv()
+# ==========================================
+# CONFIGURAZIONE
+# ==========================================
 MATHPIX_APP_ID = os.getenv("MATHPIX_APP_ID")
 MATHPIX_APP_KEY = os.getenv("MATHPIX_APP_KEY")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+MATHPIX_URL = "https://api.mathpix.com/v3/text"
+MATHPIX_TIMEOUT_S = 60
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+USA_SELF_HEALING = True        # riparazione automatica degli errori di compilazione
+USA_CONTROLLO_VISIVO = True    # 1 confronto foto/render per pagina
 
-# ==========================================
-# FASE 1: RITAGLIO DEI DISEGNI
-# ==========================================
-def estrai_e_ritaglia_disegni(percorso_immagine, cartella_lavoro):
-    img = Image.open(percorso_immagine)
-    prompt = r"""
-        Analizza questa pagina di appunti. Cerca ESCLUSIVAMENTE disegni, schizzi, grafici o diagrammi fatti a mano.
-        IGNORA completamente il testo e le formule matematiche.
-        Restituisci SOLO un array JSON contenente le coordinate dei disegni trovati. 
-        Usa questo esatto formato, dove i valori sono normalizzati da 0 a 1000 (ymin, xmin, ymax, xmax):
-        [
-          {"box": [ymin, xmin, ymax, xmax]}
-        ]
-        Se non ci sono disegni, restituisci un array vuoto []. NON aggiungere testo, markdown o spiegazioni.
-        """
-    
-    try:
-        response = client.models.generate_content(model='gemini-3.8-flash', contents=[img, prompt])
-        testo = response.text.strip().replace("```json", "").replace("```", "")
-        dati = json.loads(testo)
-    except Exception as e:
-        print(f"⚠️ Nessun disegno o errore nel parsing: {e}")
-        return []
-        
-    immagini_salvate = []
-    width, height = img.size
-    
-    for i, item in enumerate(dati):
-        box = item.get("box")
-        if box and len(box) == 4:
-            ymin, xmin, ymax, xmax = box
-            left, top = max(0, (xmin / 1000.0) * width - 20), max(0, (ymin / 1000.0) * height - 20)
-            right, bottom = min(width, (xmax / 1000.0) * width + 20), min(height, (ymax / 1000.0) * height + 20)
-            
-            # Salva l'immagine nella cartella isolata dell'utente
-            nome_file = os.path.join(cartella_lavoro, f"disegno_{os.path.basename(percorso_immagine)}_{i+1}.png")
-            img.crop((left, top, right, bottom)).save(nome_file)
-            immagini_salvate.append(nome_file)
-            
-    return immagini_salvate
+DPI_PDF = 200                  # rasterizzazione dei PDF in input
+DPI_CONTROLLO = 150            # render usato nel controllo visivo
+MAX_RENDER_CONTROLLO = 3       # fogli renderizzati inviati al controllo visivo
+MARGINE_RITAGLIO_PX = 20
+
+MAX_PAGINE_PARALLELE = 3       # occhio ai rate limit dell'account Gemini
+MAX_WORKER_PAGINA = 4          # Mathpix + disegni + SVG dentro una pagina
+
+# La ricerca dei riquadri è un compito semplice: poco ragionamento = più veloce ed economica.
+THINKING_DISEGNI = "LOW"       # None = default del modello
+RISOLUZIONE_DISEGNI = None     # es. "MEDIA_RESOLUTION_MEDIUM" per risparmiare token (None = default)
+
+# Manutenzione automatica della memoria a fine documento (dopo che il PDF è pronto).
+AUTO_TRAINER = True
+SOGLIA_TRAINER = 10            # errori nuovi nel log che fanno partire il trainer
+SOGLIA_CONSOLIDA = 25          # regole oltre le quali vengono consolidate
+
+MAX_RIPARAZIONI_PAGINA = 5
+# Raggio (in righe) della finestra inviata a Gemini a ogni ripetizione dello
+# stesso errore; None = corpo intero. Oltre l'ultimo livello ci si arrende.
+RAGGI_FINESTRA = (8, 25, None)
+
+_lock_log = threading.Lock()
 
 # ==========================================
-# FASE 1.5: VETTORIALIZZAZIONE SVG
+# PROMPT (istruzioni statiche -> system_instruction, così il prefisso è cacheable)
 # ==========================================
-def vettorializza_in_svg(lista_png):
-    lista_svg = []
-    prompt_svg = r"""
-        Sei un esperto di grafica vettoriale e matematica. 
-        Il tuo compito è convertire questo schizzo a mano in un codice vettoriale SVG pulito e professionale.
-        REGOLE:
-        1. Riproduci fedelmente assi, linee, curve, frecce e annotazioni presenti nello schizzo.
-        2. Usa uno sfondo trasparente e tratti precisi (neri o colorati in base al senso logico del grafico).
-        3. Includi SEMPRE l'attributo `xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)"` e un attributo `viewBox` corretto nel tag di apertura `<svg>`.
-        4. Restituisci ESCLUSIVAMENTE il codice sorgente XML/SVG puro. Niente testo, niente spiegazioni, niente markdown.
-        """
-    
-    for png_file in lista_png:
-        img = Image.open(png_file)
+PROMPT_DISEGNI = carica_prompt("disegni")
+PROMPT_SVG = carica_prompt("svg")
+PROMPT_LAYOUT = carica_prompt("layout")
+PROMPT_RIPARAZIONE = carica_prompt("riparazione")
+PROMPT_VISIVO = carica_prompt("visivo")
+
+# ==========================================
+# SCHEMI DI OUTPUT STRUTTURATO (Gemini)
+# ==========================================
+class Disegno(BaseModel):
+    box_2d: list[int]  # [ymin, xmin, ymax, xmax] normalizzati 0-1000
+
+
+class LayoutPagina(BaseModel):
+    numero_pagina_originale: str  # es. "42", vuoto se assente
+    corpo_typst: str
+
+
+class Revisione(BaseModel):
+    approvato: bool
+    corpo_typst: str  # vuoto se approvato
+
+
+# ==========================================
+# UTILITÀ
+# ==========================================
+def apri_immagine(percorso):
+    """Carica l'immagine in memoria e chiude subito il file (evita lock su Windows)."""
+    with Image.open(percorso) as im:
+        return im.copy()
+
+
+# ==========================================
+# MEMORIA: LOG ERRORI (le regole sono in memoria_regole.py)
+# ==========================================
+def salva_log_errore(errore_typst, codice_rotto, codice_riparato, sorgente_completo):
+    nuovo_log = {
+        "timestamp": datetime.now().isoformat(),
+        "errore": errore_typst.strip(),
+        "rotto": codice_rotto,          # finestra inviata a Gemini (va nel prompt del trainer)
+        "riparato": codice_riparato,
+        "sorgente": sorgente_completo,  # pagina intera: serve a verificare le correzioni apprese
+        "processato": False,  # usato da trainer_memoria.py
+    }
+    with _lock_log:  # le pagine girano in parallelo
         try:
-            response = client.models.generate_content(model='gemini-3.8-flash', contents=[img, prompt_svg])
-            codice_svg = response.text.strip().replace("```xml", "").replace("```svg", "").replace("```", "")
-            
-            nome_svg = png_file.replace('.png', '.svg')
-            with open(nome_svg, "w", encoding="utf-8") as f:
-                f.write(codice_svg)
-            lista_svg.append(nome_svg)
-        except Exception as e:
-            print(f"⚠️ Errore vettorializzazione, uso PNG. Errore: {e}")
-            lista_svg.append(png_file)
-            
-    return lista_svg
+            logs = json.loads(FILE_LOG.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            logs = []
+        logs.append(nuovo_log)
+        FILE_LOG.write_text(json.dumps(logs, indent=4, ensure_ascii=False), encoding="utf-8")
+
+
+# ==========================================
+# STATO DI UNA PAGINA
+# ==========================================
+@dataclass
+class Pagina:
+    num: int
+    img: object        # Path del PNG della pagina
+    cartella: object   # Path della cartella del job
+    memoria: MemoriaRegole            # regole apprese (lette una volta per documento)
+    riparazioni: MemoriaRiparazioni   # riparazioni passate: cache ed esempi
+    grafici: list = field(default_factory=list)
+    corpo: str = ""
+    numero_originale: str = ""  # numero di pagina scritto sugli appunti
+
+    @property
+    def nome(self):
+        return f"pagina_{self.num}"
+
+    @property
+    def tag(self):
+        return f"[pag {self.num}]"
+
+    def parametri(self):
+        """Intestazione del foglio con il riferimento alla pagina degli appunti originali."""
+        if not self.numero_originale:
+            return "#set page(header: none)\n"
+        return (f'#set page(header: align(right, text(size: 8pt, fill: luma(130))'
+                f'[Appunti originali · p. {self.numero_originale}]))\n')
+
+    def prefisso(self):
+        return INTESTAZIONE + self.parametri() + MARCATORE_CORPO
+
+    def sorgente(self):
+        return self.prefisso() + self.corpo + "\n"
+
+
+# ==========================================
+# FASE 0: RASTERIZZAZIONE INPUT
+# ==========================================
+def rasterizza_input(file_input, cartella):
+    """Converte l'input (PDF o immagine) in un PNG per pagina."""
+    pagine = []
+    if str(file_input).lower().endswith(".pdf"):
+        with pymupdf.open(str(file_input)) as doc:
+            for i, pagina in enumerate(doc, 1):
+                percorso = cartella / f"pagina_{i}.png"
+                pagina.get_pixmap(dpi=DPI_PDF).save(percorso)
+                pagine.append(percorso)
+    else:
+        # Riscrive sempre in PNG reale (anche se l'input è JPEG) e raddrizza le foto dal telefono.
+        percorso = cartella / "pagina_1.png"
+        with Image.open(file_input) as im:
+            im = ImageOps.exif_transpose(im).convert("RGBA")
+            sfondo = Image.new("RGB", im.size, "white")  # la trasparenza diventa bianca, non nera
+            sfondo.paste(im, mask=im.getchannel("A"))
+            sfondo.save(percorso)
+        pagine.append(percorso)
+    return pagine
+
+
+# ==========================================
+# FASE 1: DISEGNI (riquadri + SVG)
+# ==========================================
+def trova_disegni(img, tag):
+    try:
+        return chiedi_gemini(
+            [img], schema=list[Disegno], system=PROMPT_DISEGNI,
+            thinking=THINKING_DISEGNI, risoluzione=RISOLUZIONE_DISEGNI,
+        )
+    except Exception as e:
+        log.warning(f"   {tag} ⚠️ Ricerca disegni fallita, proseguo senza: {e}")
+        return []
+
+
+def ritaglia_disegni(img, disegni, pagina):
+    width, height = img.size
+    ritagli = []
+    for i, d in enumerate(disegni, 1):
+        if len(d.box_2d) != 4:
+            continue
+        ymin, xmin, ymax, xmax = d.box_2d
+        left = max(0, xmin / 1000 * width - MARGINE_RITAGLIO_PX)
+        top = max(0, ymin / 1000 * height - MARGINE_RITAGLIO_PX)
+        right = min(width, xmax / 1000 * width + MARGINE_RITAGLIO_PX)
+        bottom = min(height, ymax / 1000 * height + MARGINE_RITAGLIO_PX)
+        if right - left < 10 or bottom - top < 10:
+            continue
+        percorso = pagina.cartella / f"disegno_p{pagina.num}_{i}.png"
+        img.crop((left, top, right, bottom)).save(percorso)
+        ritagli.append(percorso)
+    return ritagli
+
+
+def estrai_svg(testo):
+    """Isola il tag <svg>, forza il namespace corretto e verifica che sia XML valido."""
+    m = re.search(r"<svg\b.*?</svg>", testo, re.DOTALL | re.IGNORECASE)
+    if not m:
+        raise ValueError("nessun tag <svg> nella risposta")
+    svg = m.group(0)
+    apertura = re.match(r"<svg\b[^>]*>", svg, re.IGNORECASE).group(0)
+    nuova_apertura = re.sub(r'\sxmlns="[^"]*"', "", apertura)
+    nuova_apertura = '<svg xmlns="http://www.w3.org/2000/svg"' + nuova_apertura[4:]
+    svg = nuova_apertura + svg[len(apertura):]
+    ET.fromstring(svg)  # solleva ParseError se l'XML è rotto
+    return svg
+
+
+def vettorializza(png):
+    """Restituisce il percorso dell'SVG, o del PNG originale se la conversione fallisce."""
+    try:
+        svg = estrai_svg(chiedi_gemini([apri_immagine(png)], system=PROMPT_SVG))
+        percorso_svg = png.with_suffix(".svg")
+        percorso_svg.write_text(svg, encoding="utf-8")
+        return percorso_svg
+    except Exception as e:
+        log.warning(f"   ⚠️ {png.name}: vettorializzazione fallita, uso il PNG ({e})")
+        return png
+
 
 # ==========================================
 # FASE 2: MATHPIX
 # ==========================================
-def estrai_latex_da_mathpix(percorso_immagine):
-    with open(percorso_immagine, "rb") as image_file:
-        encoded_string = base64.b64encode(image_file.read()).decode('utf-8')
-    
-    headers = {"app_id": MATHPIX_APP_ID, "app_key": MATHPIX_APP_KEY, "Content-type": "application/json"}
+def estrai_testo_mathpix(percorso_png, tag):
+    with open(percorso_png, "rb") as f:
+        encoded = base64.b64encode(f.read()).decode("utf-8")
+    headers = {"app_id": MATHPIX_APP_ID, "app_key": MATHPIX_APP_KEY}
     payload = {
-        "src": "data:image/jpeg;base64," + encoded_string,
-        "formats": ["text", "latex_styled"],
+        "src": "data:image/png;base64," + encoded,
+        "formats": ["text"],
         "math_inline_delimiters": ["$", "$"],
-        "math_display_delimiters": ["[", "]"]
+        "math_display_delimiters": ["\\[", "\\]"],
     }
-    
-    for _ in range(3):
+    ultimo_errore = None
+    for tentativo in range(TENTATIVI_API):
         try:
-            response = requests.post("https://api.mathpix.com/v3/text", headers=headers, data=json.dumps(payload))
-            if response.status_code == 503:
-                time.sleep(5)
-                continue
-            response.raise_for_status()
-            res = response.json()
-            testo = res.get("latex_styled", res.get("text", ""))
-            print(f"   ✅ Mathpix OK: estratti {len(testo)} caratteri.")
-            return testo
-        except Exception as e:
-            time.sleep(3)
+            r = requests.post(MATHPIX_URL, headers=headers, json=payload, timeout=MATHPIX_TIMEOUT_S)
+        except requests.RequestException as e:
+            ultimo_errore = e
+        else:
+            if r.status_code in CODICI_RITENTABILI:
+                ultimo_errore = f"HTTP {r.status_code}"
+            elif not r.ok:
+                log.error(f"   {tag} ❌ Mathpix HTTP {r.status_code}: {r.text[:200]}")
+                return None
+            else:
+                dati = r.json()
+                if "error" in dati:
+                    log.error(f"   {tag} ❌ Mathpix: {dati['error']}")
+                    return None
+                testo = dati.get("text", "")
+                log.info(f"   {tag} ✅ Mathpix OK: {len(testo)} caratteri.")
+                return testo
+        if tentativo < TENTATIVI_API - 1:
+            time.sleep(attesa_backoff(tentativo))
+    log.error(f"   {tag} ❌ Mathpix non raggiungibile: {ultimo_errore}")
     return None
 
-# ==========================================
-# FASE 3: RICOSTRUZIONE LAYOUT E FONT SCALING DYNAMICO
-# ==========================================
-def converti_e_correggi_in_typst(testo_latex_sporco, percorso_immagine, file_grafici):
-    img = Image.open(percorso_immagine)
-    lista_grafici_str = ", ".join([os.path.basename(f) for f in file_grafici]) if file_grafici else "Nessuno"
 
-    # 1. LETTURA DINAMICA DELLE REGOLE APPRESE
-    regole_dinamiche = "- Nessuna regola specifica."
-    file_regole = "regole_apprese.json"
-    if os.path.exists(file_regole):
+# ==========================================
+# FASE 3: LAYOUT TYPST
+# ==========================================
+def genera_layout(pagina, testo_mathpix):
+    file_disponibili = ", ".join(p.name for p in pagina.grafici) or "Nessuno"
+    if testo_mathpix:
+        sorgente_testo = f"TESTO GREZZO DA CORREGGERE (Mathpix):\n{testo_mathpix}"
+    else:
+        sorgente_testo = "Mathpix non disponibile: trascrivi tu testo e formule direttamente dalla foto."
+    richiesta = (pagina.memoria.blocco_pertinenti(testo_mathpix)
+                 + f"FILE GRAFICI DISPONIBILI: [{file_disponibili}]\n\n{sorgente_testo}")
+
+    risultato = chiedi_gemini(
+        [richiesta, apri_immagine(pagina.img)],
+        schema=LayoutPagina, system=PROMPT_LAYOUT + pagina.memoria.blocco_sistema(),
+    )
+    pagina.numero_originale = re.sub(r"[^\w-]", "", risultato.numero_pagina_originale)[:10]
+    pagina.corpo = normalizza_corpo(estrai_blocco_codice(risultato.corpo_typst))
+    log.info(f"   {pagina.tag} ✅ Layout OK: {len(pagina.corpo)} caratteri"
+             f"{f', pagina originale {pagina.numero_originale}' if pagina.numero_originale else ''}.")
+
+
+# ==========================================
+# FASE 4: COMPILAZIONE, RIPARAZIONE E CONTROLLO DELLA PAGINA
+# ==========================================
+def compila_pagina(pagina):
+    (pagina.cartella / f"{pagina.nome}.typ").write_text(pagina.sorgente(), encoding="utf-8")
+    return compila(pagina.cartella, f"{pagina.nome}.typ")
+
+
+def sostituisci_svg_rotto(pagina, errore):
+    """Se Typst non riesce a leggere un SVG, ripiega sul PNG senza chiamare l'AI."""
+    if "svg" not in errore.lower():
+        return False
+    for grafico in pagina.grafici:
+        png = grafico.with_suffix(".png")
+        if grafico.suffix == ".svg" and grafico.name in errore and png.exists() \
+                and grafico.name in pagina.corpo:
+            pagina.corpo = pagina.corpo.replace(grafico.name, png.name)
+            log.info(f"   {pagina.tag} 🔁 {grafico.name} illeggibile da Typst, uso {png.name}.")
+            return True
+    return False
+
+
+def ripara_pagina(pagina, errore, livello):
+    """Manda a Gemini solo la finestra di righe attorno all'errore e la reinserisce."""
+    sorgente_rotto = pagina.sorgente()
+    righe = pagina.corpo.split("\n")
+    raggio = RAGGI_FINESTRA[livello]
+    m = re.search(rf"{re.escape(pagina.nome)}\.typ:(\d+):\d+", errore)
+    indice = int(m.group(1)) - 1 - pagina.prefisso().count("\n") if m else -1
+
+    if raggio is None or not 0 <= indice < len(righe):
+        inizio, fine = 0, len(righe)
+        descrizione = "Codice: il corpo completo della pagina."
+    else:
+        inizio, fine = max(0, indice - raggio), min(len(righe), indice + raggio + 1)
+        descrizione = (f"Codice: un FRAMMENTO del corpo della pagina. La riga {m.group(1)} indicata "
+                       f"nell'errore è la riga {indice - inizio + 1} del frammento.")
+
+    frammento = "\n".join(righe[inizio:fine])
+    richiesta = (pagina.memoria.blocco_pertinenti(errore, frammento)
+                 + pagina.riparazioni.esempi_simili(errore)
+                 + f"ERRORE:\n{errore}\n\n{descrizione}\n\nCODICE:\n{frammento}")
+    corretto = normalizza_corpo(estrai_blocco_codice(
+        chiedi_gemini([richiesta], system=PROMPT_RIPARAZIONE + pagina.memoria.blocco_sistema())
+    ))
+    if frammento.strip() and not corretto.strip():
+        raise ValueError("risposta vuota")
+
+    righe[inizio:fine] = corretto.split("\n")
+    pagina.corpo = "\n".join(righe)
+    salva_log_errore(errore, frammento, corretto, sorgente_rotto)
+    pagina.riparazioni.registra(errore, frammento, corretto)  # riusabile subito dalle altre pagine
+    log.info(f"   {pagina.tag} ✅ Riparate le righe {inizio + 1}-{fine} (livello {livello + 1}).")
+
+
+def controllo_visivo(pagina):
+    """Restituisce il nuovo corpo se Gemini propone correzioni, None se approva."""
+    render = []
+    with pymupdf.open(pagina.cartella / f"{pagina.nome}.pdf") as doc:
+        for i, foglio in enumerate(doc):
+            if i == MAX_RENDER_CONTROLLO:
+                break
+            percorso = pagina.cartella / f"{pagina.nome}_render_{i + 1}.png"
+            foglio.get_pixmap(dpi=DPI_CONTROLLO).save(percorso)
+            render.append(apri_immagine(percorso))
+
+    revisione = chiedi_gemini(
+        [pagina.memoria.blocco_pertinenti(pagina.corpo) + f"CORPO ATTUALE:\n{pagina.corpo}",
+         apri_immagine(pagina.img), *render],
+        schema=Revisione, system=PROMPT_VISIVO + pagina.memoria.blocco_sistema(),
+    )
+    if revisione.approvato or not revisione.corpo_typst.strip():
+        return None
+    return normalizza_corpo(estrai_blocco_codice(revisione.corpo_typst))
+
+
+def finalizza_pagina(pagina):
+    """Compila la pagina finché non è valida ed è stata revisionata."""
+    versione_valida = None  # corpo dell'ultima compilazione riuscita
+    controllo_fatto = not USA_CONTROLLO_VISIVO
+    riparazioni = 0
+    errore_precedente, ripetizioni = "", 0
+    cache_tentate = set()  # riparazioni note già provate su questa pagina (evita cicli)
+
+    while True:
+        ok, output = compila_pagina(pagina)
+
+        if not ok:
+            # Confronto solo il messaggio: i numeri di riga cambiano dopo ogni riparazione.
+            messaggio = messaggio_errore(output)
+            ripetizioni = ripetizioni + 1 if messaggio == errore_precedente else 0
+            errore_precedente = messaggio
+            if sostituisci_svg_rotto(pagina, output):
+                continue
+            nuovo_corpo, chiave = pagina.riparazioni.prova_cache(pagina.corpo, output)
+            if nuovo_corpo is not None and chiave not in cache_tentate:
+                cache_tentate.add(chiave)
+                pagina.corpo = nuovo_corpo
+                log.info(f"   {pagina.tag} ♻️ Errore già visto, riapplico la riparazione nota (0 token): {messaggio}")
+                continue
+            if USA_SELF_HEALING and riparazioni < MAX_RIPARAZIONI_PAGINA \
+                    and ripetizioni < len(RAGGI_FINESTRA):
+                riparazioni += 1
+                log.info(f"   {pagina.tag} 🛠️ Errore di compilazione, self-healing "
+                         f"{riparazioni}/{MAX_RIPARAZIONI_PAGINA}...")
+                try:
+                    ripara_pagina(pagina, output, ripetizioni)
+                    continue
+                except Exception as e:
+                    log.error(f"   {pagina.tag} ❌ Self-healing fallito: {e}")
+            if versione_valida is not None:
+                log.warning(f"   {pagina.tag} ↩️ La revisione visiva non compila, ripristino la versione precedente.")
+                pagina.corpo = versione_valida
+                return True
+            motivo = "self-healing disattivato" if not USA_SELF_HEALING else "tentativi esauriti"
+            log.error(f"\n   {pagina.tag} ❌ Compilazione fallita ({motivo}). Errore per la risoluzione manuale:\n"
+                      f"{'-' * 50}\n{output}\n{'-' * 50}")
+            return False
+
+        versione_valida = pagina.corpo
+        if controllo_fatto:
+            return True
+
+        controllo_fatto = True
+        log.info(f"   {pagina.tag} 👁️ Controllo visivo...")
         try:
-            with open(file_regole, "r", encoding="utf-8") as f:
-                lista_regole = json.load(f)
-                if lista_regole:
-                    regole_dinamiche = "\n".join([f"- {r}" for r in lista_regole])
-        except json.JSONDecodeError:
-            pass
+            nuovo_corpo = controllo_visivo(pagina)
+        except Exception as e:
+            log.warning(f"   {pagina.tag} ⚠️ Controllo visivo fallito, tengo la versione attuale: {e}")
+            return True
+        if nuovo_corpo is None:
+            log.info(f"   {pagina.tag} ✅ Approvata visivamente.")
+            return True
+        log.info(f"   {pagina.tag} 🛠️ Applico le correzioni visive e ricompilo...")
+        pagina.corpo = nuovo_corpo
+        errore_precedente, ripetizioni = "", 0
 
-    prompt = rf"""
-    Sei un brillante fisico teorico e un maestro di tipografia digitale Typst.
-    Ti fornisco l'immagine originale della pagina di appunti e il testo/matematica grezza estratta da Mathpix.
-    
-    IL TUO COMPITO:
-    1. Ricrea il LAYOUT: Guarda la foto. Riproduci fedelmente la struttura spaziale.
-    2. INSERISCI I GRAFICI VETTORIALI: File disponibili: [{lista_grafici_str}]. Osserva la foto: nel punto esatto in cui si trova un disegno, usa il comando `#align(center)[#image("NOME_FILE.svg", width: 60%)]` associando il file SVG corretto.
-    
-    3. DIMENSIONAMENTO DINAMICO (FONT SCALING) - FONDAMENTALE:
-    Devi stimare la densità della scrittura nella foto. Uno studente scrive molto largo rispetto a un font standard.
-    - Se la scrittura è grande/ariosa, imposta un `text(size: 14pt)` o `16pt` e un `par(leading: 1.5em)`.
-    - Se la scrittura è fitta, usa `12pt`.
-    L'obiettivo è che il testo digitale riempia la pagina ESATTAMENTE come nella foto.
 
-    REGOLE DI SINTASSI TYPST OBBLIGATORIE DA APPLICARE:
-    - Usa l'indentazione o le parentesi per raggruppare i blocchi, Typst non usa le parentesi graffe `{{ }}` come LaTeX.
-    - Per la notazione di Dirac bra-ket usa ESCLUSIVAMENTE le funzioni personalizzate che troverai nell'intestazione: `ket(...)`, `bra(...)` e `braket(..., ...)`. Esempio: `ket(psi(t))` invece di `|psi(t) rangle`. NON USARE angle.l, angle.r, langle, rangle o raw unicode.
-    
-
-    REGOLE APPRESE DAGLI ERRORI PASSATI (MASSIMA PRIORITÀ):
-    {regole_dinamiche}
-
-    REGOLA DI OUTPUT: RESTITUISCI ESCLUSIVAMENTE IL CODICE SORGENTE TYPST PURO.
-    
-    INTESTAZIONE DA INCLUDERE SEMPRE ALL'INIZIO DEL FILE (Sostituisci la 'X' coi tuoi valori stimati):
-    #set page(paper: "a4", margin: 2cm)
-    #set text(size: Xpt)
-    #set par(justify: true, leading: Xem)
-    
-    // Definizioni per la meccanica quantistica
-    #let ket(psi) = $|#psi ⟩$
-    #let bra(psi) = $⟨ #psi|$
-    #let braket(psi, phi) = $⟨ #psi | #phi ⟩$
-    
-    // --- FINE INTESTAZIONE ---
-    
-    TESTO GREZZO DA CORREGGERE:
-    {testo_latex_sporco}
-    """
-    
+def elabora_pagina(pagina):
+    log.info(f"➡️  {pagina.tag} Avvio...")
+    img = apri_immagine(pagina.img)
     try:
-        response = client.models.generate_content(model='gemini-3.8-flash', contents=[img, prompt])
-        codice_grezzo = response.text.strip()
-        
-        # Estrazione con Regex per forzare il recupero del codice
-        match = re.search(r'```(?:typst)?(.*?)```', codice_grezzo, re.DOTALL | re.IGNORECASE)
-        codice_typst = match.group(1).strip() if match else codice_grezzo.strip()
-            
-        print(f"   ✅ Gemini OK: generati {len(codice_typst)} caratteri di codice Typst.")
-        return codice_typst
+        with ThreadPoolExecutor(max_workers=MAX_WORKER_PAGINA) as pool:
+            futuro_testo = pool.submit(estrai_testo_mathpix, pagina.img, pagina.tag)
+            disegni = trova_disegni(img, pagina.tag)
+            ritagli = ritaglia_disegni(img, disegni, pagina)
+            pagina.grafici = list(pool.map(vettorializza, ritagli))
+            testo = futuro_testo.result()
+        genera_layout(pagina, testo)
+        return finalizza_pagina(pagina)
     except Exception as e:
-        print(f"❌ Errore Gemini Layout: {e}")
+        log.exception(f"   {pagina.tag} ❌ Errore non gestito, pagina saltata: {e}")
+        return False
+
+
+# ==========================================
+# DOCUMENTO COMPLETO
+# ==========================================
+def componi_documento(pagine):
+    """Ogni pagina di appunti inizia su un foglio nuovo (e può occuparne più di uno)."""
+    parti = [INTESTAZIONE, MARCATORE_CORPO]
+    for i, pagina in enumerate(pagine):
+        if i:
+            parti.append("\n#pagebreak(weak: true)\n")
+        parti.append(f"\n// ==========================\n// --- PAGINA {pagina.num} ---\n"
+                     f"// ==========================\n{pagina.parametri()}{pagina.corpo}\n")
+    return "".join(parti)
+
+
+def processa_documento(file_input):
+    job_id = uuid.uuid4().hex[:8]
+    cartella = CARTELLA_OUTPUT / f"temp_job_{job_id}"
+    cartella.mkdir(parents=True, exist_ok=True)
+    log.info(f"🚀 Avvio elaborazione isolata [{job_id}] per: {file_input}")
+
+    # Regole lette una volta: le generali formano un prompt di sistema identico per tutte le pagine.
+    memoria = MemoriaRegole(carica_regole())
+    riparazioni = MemoriaRiparazioni()
+    log.info(f"🧠 Memoria: {len(memoria.generali)} regole generali, {len(memoria.specifiche)} specifiche, "
+             f"{len(riparazioni)} riparazioni note.")
+    pagine = [Pagina(num=i, img=p, cartella=cartella, memoria=memoria, riparazioni=riparazioni)
+              for i, p in enumerate(rasterizza_input(file_input, cartella), 1)]
+
+    with ThreadPoolExecutor(max_workers=MAX_PAGINE_PARALLELE) as pool:
+        esiti = list(pool.map(elabora_pagina, pagine))
+
+    pagine_ok = [p for p, ok in zip(pagine, esiti) if ok]
+    saltate = [p.num for p, ok in zip(pagine, esiti) if not ok]
+    if saltate:
+        log.warning(f"⚠️ Pagine non convertite: {saltate}")
+    if not pagine_ok:
+        log.error("❌ ERRORE CRITICO: nessuna pagina convertita, niente da compilare.")
         return None
 
-# ==========================================
-# MEMORIA: SALVATAGGIO ERRORI (LOG)
-# ==========================================
-def salva_log_errore(errore_typst, codice_rotto, codice_riparato):
-    file_log = "error_log.json"
-    nuovo_log = {
-        "timestamp": datetime.now().isoformat(),
-        "errore": errore_typst.strip(),
-        "rotto": codice_rotto,
-        "riparato": codice_riparato,
-        "processato": False # Ci servirà per la Parte 3
-    }
-    
-    # Se il file esiste, lo legge. Altrimenti crea una lista vuota.
-    if os.path.exists(file_log):
-        with open(file_log, "r", encoding="utf-8") as f:
-            try:
-                logs = json.load(f)
-            except json.JSONDecodeError:
-                logs = []
-    else:
-        logs = []
-        
-    logs.append(nuovo_log)
-    
-    with open(file_log, "w", encoding="utf-8") as f:
-        json.dump(logs, f, indent=4, ensure_ascii=False)
+    file_typst = cartella / "documento_finale.typ"
+    file_typst.write_text(componi_documento(pagine_ok), encoding="utf-8")
+    log.info(f"\n⚙️ Compilazione documento finale ({len(pagine_ok)} pagine)...")
+    ok, output = compila(cartella, file_typst.name)
+    if not ok:
+        log.error(f"❌ Il documento unito non compila (le singole pagine sì):\n{'-' * 50}\n{output}\n{'-' * 50}")
+        return None
+
+    pdf_finale = cartella / "documento_finale.pdf"
+    log.info(f"🎉 Job [{job_id}] completato! PDF pronto in: {pdf_finale}")
+    manutenzione_memoria()
+    return str(pdf_finale)
 
 
 # ==========================================
-# GENERAZIONE DOCUMENTO PRINCIPALE (GESTIONE MULTIPAGINA)
+# MANUTENZIONE AUTOMATICA DELLA MEMORIA
 # ==========================================
-def processa_documento(file_input):
-    job_id = str(uuid.uuid4())[:8]
-    cartella_lavoro = f"temp_job_{job_id}"
-    os.makedirs(cartella_lavoro, exist_ok=True)
-    
-    print(f"🚀 Avvio elaborazione isolata [{job_id}] per: {file_input}")
-    
-    immagini_pagine = []
-    
-    if file_input.lower().endswith(".pdf"):
-        doc = pymupdf.open(file_input)
-        for num_pag in range(len(doc)):
-            pagina = doc.load_page(num_pag)
-            pix = pagina.get_pixmap(dpi=200)
-            percorso_img = os.path.join(cartella_lavoro, f"pagina_{num_pag + 1}.png")
-            pix.save(percorso_img)
-            immagini_pagine.append(percorso_img)
-        doc.close()
-    else:
-        percorso_img = os.path.join(cartella_lavoro, "pagina_1.png")
-        shutil.copy(file_input, percorso_img)
-        immagini_pagine.append(percorso_img)
+_lock_manutenzione = threading.Lock()
 
-    # Inizializziamo una stringa vuota! L'intestazione verrà fornita da Gemini per ogni singola pagina.
-    codice_typst_totale = ""
 
-    for num, img_path in enumerate(immagini_pagine):
-        print(f"➡️  Elaborazione Pagina {num + 1}/{len(immagini_pagine)}...")
-        
-        png_ritagliati = estrai_e_ritaglia_disegni(img_path, cartella_lavoro)
-        svg_finali = vettorializza_in_svg(png_ritagliati)
-        testo_matematico = estrai_latex_da_mathpix(img_path)
-        
-        if testo_matematico:
-            layout_pagina = converti_e_correggi_in_typst(testo_matematico, img_path, svg_finali)
-            
-            if layout_pagina:
-                # Manteniamo la leggibilità dei commenti
-                codice_typst_totale += f"// ==========================\n"
-                codice_typst_totale += f"// --- INIZIO PAGINA {num + 1} ---\n"
-                codice_typst_totale += f"// ==========================\n\n"
-                
-                codice_typst_totale += layout_pagina
-                
-                if num < len(immagini_pagine) - 1:
-                    codice_typst_totale += "\n\n#pagebreak()\n\n"
-            else:
-                print(f"⚠️ Errore critico: layout_pagina vuoto per la pagina {num + 1}")
+def manutenzione_memoria():
+    """Trainer e consolidamento automatici quando le soglie sono superate.
 
-    file_typst = os.path.join(cartella_lavoro, "documento_finale.typ")
-    with open(file_typst, "w", encoding="utf-8") as f:
-        f.write(codice_typst_totale)
-        
-    print(f"\n ⚙️ Compilazione PDF in corso (File typst di {len(codice_typst_totale)} caratteri)...")
-    if len(codice_typst_totale) == 0:
-         print("❌ ERRORE CRITICO: Il file Typst è completamente vuoto. Nessuna compilazione possibile.")
-         return None
-    
-    USA_SELF_HEALING = True  # Imposta a True per riattivare la riparazione automatica AI
-    errore_precedente = ""
-    contatore_stesso_errore = 0
-    controllo_visivo_effettuato = False
-    pagine_attese = len(immagini_pagine)
-    
-    for step in range(10):
-        print(f"   ▶️ Compilazione (Step {step + 1})...")
-        try:
-            subprocess.run(
-                ["typst", "compile", "documento_finale.typ"], 
-                check=True, 
-                cwd=cartella_lavoro, 
-                capture_output=True, 
-                text=True
-            )
-            
-            pdf_finale = os.path.join(cartella_lavoro, "documento_finale.pdf")
+    Gira a PDF già pronto e non blocca mai il risultato: in caso di errore resta tutto
+    com'era e il lavoro verrà ripreso al documento successivo.
+    """
+    if not AUTO_TRAINER or not _lock_manutenzione.acquire(blocking=False):
+        return
+    try:
+        da_processare = conta_log_da_processare()
+        if da_processare >= SOGLIA_TRAINER:
+            log.info(f"\n🧠 {da_processare} errori nuovi nel log: avvio il trainer automatico...")
+            estrai_regole()
+        if len(carica_regole()) > SOGLIA_CONSOLIDA:
+            log.info(f"\n🧹 Più di {SOGLIA_CONSOLIDA} regole: avvio il consolidamento automatico...")
+            consolida_regole()
+    except Exception as e:
+        log.warning(f"⚠️ Manutenzione della memoria non riuscita, riprovo al prossimo documento: {e}")
+    finally:
+        _lock_manutenzione.release()
 
-            # ==========================================
-            # VISUAL SELF-HEALING (Eseguito MAX 1 VOLTA)
-            # ==========================================
-            if not USA_SELF_HEALING or controllo_visivo_effettuato:
-                print(f"🎉 Job [{job_id}] completato! PDF pronto in: {pdf_finale}")
-                return pdf_finale
-
-            controllo_visivo_effettuato = True
-            print("   👁️ Avvio il controllo visivo (1/1)...")
-
-            with open(file_typst, "r", encoding="utf-8") as f:
-                codice_attuale = f.read()
-
-            # Il blocco `with` chiude subito il PDF evitando blocchi di scrittura su Windows
-            with pymupdf.open(pdf_finale) as doc_pdf:
-                num_pagine = doc_pdf.page_count
-                if num_pagine <= pagine_attese:
-                    pix = doc_pdf[0].get_pixmap(dpi=150)
-                    path_immagine_pdf = os.path.join(cartella_lavoro, "render_controllo.png")
-                    pix.save(path_immagine_pdf)
-
-            try:
-                if num_pagine > pagine_attese:
-                    print(f"   ⚠️ ERRORE VISIVO: {num_pagine} pagine generate invece di {pagine_attese}. Ricalibro spazi e font...")
-                    prompt_visivo = f"""
-                    Il seguente codice Typst ha generato {num_pagine} pagine invece di {pagine_attese}.
-                    COMPITO OBBLIGATORIO: Riduci `text(size: ...)`, `par(leading: ...)` e le spaziature verticali `#v(...)` per far stare tutto in {pagine_attese} pagina/e senza tagliare alcun testo.
-                    RESTITUISCI ESCLUSIVAMENTE IL CODICE TYPST CORRETTO.
-
-                    CODICE ATTUALE:
-                    {codice_attuale}
-                    """
-                    contenuti_visivi = [prompt_visivo]
-                else:
-                    print("   ⚖️ Confronto visivo tra originale e PDF generato...")
-                    img_originale_obj = Image.open(percorso_img)
-                    img_generata_obj = Image.open(path_immagine_pdf)
-                    prompt_visivo = f"""
-                    Agisci da revisore tipografico. Ti fornisco:
-                    1. La fotografia originale degli appunti.
-                    2. Il render del PDF appena generato.
-                    3. Il codice sorgente Typst attuale.
-
-                    Confronta le due immagini cercando solo difetti strutturali:
-                    - Testo o formule tagliati fuori dai margini della pagina.
-                    - Riquadri, evidenziazioni o colori della penna mancanti.
-                    - Frecce o annotazioni posizionate nel punto sbagliato.
-                    - Frasi a capo nel punto errato o compresse dentro matrici matematiche.
-
-                    Se il PDF è già ben impaginato e fedele, rispondi ESCLUSIVAMENTE con la parola: APPROVATO.
-                    Se servono correzioni, modifica il CODICE ATTUALE qui sotto (senza far sforare il documento in una nuova pagina) e restituisci ESCLUSIVAMENTE il codice Typst completo e corretto. Niente spiegazioni.
-
-                    CODICE ATTUALE:
-                    {codice_attuale}
-                    """
-                    contenuti_visivi = [prompt_visivo, img_originale_obj, img_generata_obj]
-
-                risposta_visiva = client.models.generate_content(
-                    model='gemini-3.8-flash',
-                    contents=contenuti_visivi
-                )
-                giudizio = risposta_visiva.text.strip()
-
-                if "APPROVATO" in giudizio.upper() and len(giudizio) < 20:
-                    print(f"🎉 Job [{job_id}] completato e approvato visivamente! PDF pronto in: {pdf_finale}")
-                    return pdf_finale
-
-                print("   🛠️ Applico la ricalibrazione visiva e ricompilo...")
-                match = re.search(r'```(?:typst)?(.*?)```', giudizio, re.DOTALL | re.IGNORECASE)
-                codice_ricalibrato = match.group(1).strip() if match else giudizio
-
-                with open(file_typst, "w", encoding="utf-8") as f:
-                    f.write(codice_ricalibrato)
-                continue
-
-            except Exception as ex:
-                print(f"   ⚠️ Errore nel controllo visivo (procedo col PDF attuale): {ex}")
-                return pdf_finale
-            
-        except subprocess.CalledProcessError as e:
-            errore_typst = (e.stderr if e.stderr else "") + (e.stdout if e.stdout else "")
-
-            errore_pulito = errore_typst.strip()
-            if errore_pulito == errore_precedente:
-                contatore_stesso_errore += 1
-            else:
-                errore_precedente = errore_pulito
-                contatore_stesso_errore = 1
-
-            if USA_SELF_HEALING and contatore_stesso_errore <= 2:
-                print("   🛠️ Avvio il Self-Healing Loop: Chiedo a Gemini di riparare il codice...")
-                
-                with open(file_typst, "r", encoding="utf-8") as f:
-                    codice_rotto = f.read()
-                
-                prompt_riparazione = f"""
-                Sei un programmatore Typst esperto. Il mio codice Typst ha generato questo errore fatale:
-                {errore_typst}
-                
-                Ecco il codice completo:
-                {codice_rotto}
-                
-                COMPITO: 
-                Trova la riga che ha causato l'errore e correggila. Mantieni tutto il resto identico.
-                RESTITUISCI SOLO ED ESCLUSIVAMENTE IL CODICE TYPST RIPARATO. NESSUNA SPIEGAZIONE.
-                """
-                
-                try:
-                    risposta_fix = client.models.generate_content(
-                        model='gemini-3.8-flash', 
-                        contents=[prompt_riparazione]
-                    )
-                    codice_riparato = risposta_fix.text.strip()
-                    
-                    # Estrazione Regex per ignorare eventuali chiacchiere dell'IA
-                    match = re.search(r'```(?:typst)?(.*?)```', codice_riparato, re.DOTALL | re.IGNORECASE)
-                    if match:
-                        codice_riparato = match.group(1).strip()
-                        
-                    # Sovrascrive il file buggato con la versione curata
-                    with open(file_typst, "w", encoding="utf-8") as f:
-                        f.write(codice_riparato)
-                        
-                    # SALVA L'ERRORE NEL DATABASE
-                    salva_log_errore(errore_typst, codice_rotto, codice_riparato)
-                    
-                    print("   ✅ Codice riparato e salvato nel Database Log. Riavvio il compilatore...")
-                    
-                except Exception as ex:
-                    print(f"   ❌ Impossibile chiamare l'IA per l'auto-correzione: {ex}")
-                    break # Interrompe il loop se le API di Gemini falliscono
-            else:
-                motivo = "Self-Healing disattivato" if not USA_SELF_HEALING else "Stesso errore ripetuto più di 2 volte"
-                print(f"\n❌ Compilazione fallita ({motivo}). Copia l'errore per la risoluzione manuale.")
-                print(f"👇 COPIA QUESTO ERRORE PER LA RISOLUZIONE MANUALE 👇\n{'-'*50}\n{errore_pulito}\n{'-'*50}")
-                return None
 
 # ==========================================
 # ESECUZIONE TEST LOCALE
 # ==========================================
 if __name__ == "__main__":
-    file_test = os.path.join("test_inputs", "prova8.png")
-    if os.path.exists(file_test):
+    configura_log()
+    file_test = BASE_DIR / "test_inputs" / "prova8.png"
+    if file_test.exists():
         processa_documento(file_test)
     else:
-        print(f"❌ File '{file_test}' non trovato.")
+        log.error(f"❌ File '{file_test}' non trovato.")

@@ -1,26 +1,119 @@
 [
-    "Nei blocchi matematici non usare il prefisso `#math.` per le funzioni (come `#math.attach`), ma invocale direttamente senza cancelletto (es. `attach(=, t: triangle)`) per evitare che i simboli matematici vengano interpretati come variabili di codice inesistenti.",
-    "Nei blocchi matematici traduci i comandi LaTeX \\pm e \\mp in `plus.minus` e `minus.plus`.",
-    "Per i vettori usa la sintassi `arrow(variabile)`, ad esempio \\vec{p} diventa `arrow(p)`.",
-    "Traduci sempre il simbolo di derivata parziale \\partial in `partial`. È assolutamente vietato usare la parola `diff`.",
-    "Traduci la costante di Planck ridotta \\hbar esclusivamente come `planck`. Non usare mai `hbar` né `planck.reduce`.",
-    "Per il simbolo matematico di assurdo, usa esclusivamente il carattere ↯. Non usare mai `arrow.b.zigzag`.",
-    "Traduci le frecce LaTeX nei comandi Typst: \\longrightarrow diventa `arrow.r.long` (o `-->`), mentre \\implies o \\Longrightarrow diventano `=>` o `arrow.r.double.long`.",
-    "Il simbolo di maggiore/minore sovrapposti (\\gtrless) va tradotto esclusivamente con il comando nativo `gt.lt`. Non inventare comandi come cancel(>=).",
-    "Se nell'equazione ci sono apici (es. k'), mantieni il simbolo ' sulla variabile. Non inventare parole come 'Mackenzie' per simboli fraintesi dall'OCR.",
-    "Per colorare il testo usa esclusivamente `#text(fill: colore)[...]`. Non aggiungere spessori o operatori matematici al parametro fill (vietate sintassi come `fill: red + 1pt`).",
-    "Per i simboli di disuguaglianza, usa i caratteri standard della tastiera (>=, <=, >, <) e non inventare comandi inesistenti come `less.gtr`.",
-    "Traduci sempre il comando di spaziatura LaTeX \\quad (o la parola 'quad' usata isolata per staccare le formule) esclusivamente con il comando nativo Typst `#h(1em)` o la parola chiave `space`. È assolutamente vietato stampare la parola testuale 'quad' nel PDF.",
-    "Se una nota a margine (es. testo rosso a destra) rischia di uscire dal foglio, non forzarla sulla riga con spaziature fisse. Usa `#grid(columns: (1fr, auto), gutter: 1em, [formula], [nota a destra])` per garantire che non superi i margini della pagina.",
-    "Se una frase di testo (anche su più righe) è racchiusa tra grandi parentesi tonde, non usare MAI l'ambiente matrice `mat(...)`. Usa parentesi ridimensionabili in modalità matematica contenenti un blocco di testo puro: `$ ( #text[prima riga \\ seconda riga] ) $`.",
-    "Quando utilizzi la funzione `#grid(...)`, devi chiudere sempre la parentesi tonda finale `)` della funzione e verificare che tutti i blocchi di contenuto al suo interno siano racchiusi da parentesi quadre bilanciate `[...]`. Non lasciare delimitatori aperti o incrociati.",
-    "All'interno dei blocchi matematici (tra $ e $), le funzioni di formattazione o layout come `text(...)`, `rect(...)` o `grid(...)` devono SEMPRE essere precedute dal cancelletto `#` (es. `#text(fill: red)[...]` o `#rect[...]`). Se ometti il `#`, Typst le legge erroneamente come moltiplicazione di variabili e i delimitatori crasheranno la compilazione con l'errore 'unclosed delimiter'.",
-    "Traduci il simbolo LaTeX della stella (\\star) esclusivamente con la parola chiave nativa Typst `star` (es. `$star$`). Non usare mai la barra rovesciata `\\star` all'interno dell'ambiente matematico, altrimenti Typst genererà un errore di variabile sconosciuta.",
-    "Estensione regola cancelletto: All'interno dei blocchi matematici (tra $ e $), anche tutte le funzioni che disegnano forme geometriche (come `circle(...)`, `box(...)` o `ellipse(...)`) devono SEMPRE essere precedute dal cancelletto `#` (es. `#circle(radius: 1em)[$n$]`). Non usare mai funzioni grafiche senza `#` in ambiente matematico.",
-    "Quando inserisci unità di misura o parole testuali all'interno dei blocchi matematici (come cm, s, mol, ml), devi sempre racchiuderle tra doppie virgolette (es. `1 \"cm\"^2` o `1 \"s\"`). Non usare mai il testo libero o funzioni come `upright(cm)` senza virgolette, altrimenti Typst le interpreterà come variabili matematiche inesistenti causando il crash.",
-    "La regola del cancelletto si applica rigorosamente anche agli argomenti delle funzioni matematiche: quando usi `attach(...)` e assegni ai parametri (come `t:`, `b:`, `tl:`, `br:`) una funzione di formattazione come `text(...)` o `circle(...)`, devi SEMPRE anteporre il cancelletto `#` (es. `attach(Delta, b: #text(fill: teal)[...])`). Omettere il `#` dentro i parametri causa l'errore 'unclosed delimiter'.",
-    "Traduci sempre il comando LaTeX per l'integrale di linea o di contorno chiuso (\\oint) esclusivamente con il comando nativo Typst `integral.cont`. Non usare mai la parola `oint`, altrimenti Typst la interpreterà come una variabile inesistente causando il crash.",
-    "In Typst non esiste la funzione operatorname; usa op(\"...\") per definire operatori matematici personalizzati.",
-    "In Typst non esiste il colore o la variabile `transparent`: per rimuovere o nascondere un tratto usa `stroke: none` oppure specifica un colore trasparente con `rgb(0, 0, 0, 0%)`.",
-    "In Typst la funzione line() non accetta stroke: none; per creare spaziatura vuota usa v() o h() invece di tracciare una linea invisibile."
+    {
+        "testo": "Nei blocchi matematici invoca le funzioni matematiche senza cancelletto e senza prefisso `#math.` (es. `attach(=, t: triangle)` o `cases(...)`). Per le graffe con annotazione usa `underbrace(espressione, annotazione)` / `overbrace(espressione, annotazione)` senza cancelletto (es. `underbrace(i Delta^+(x' - x), = -Delta^-(x - x'))`).",
+        "parole_chiave": [
+            "#math.",
+            "underbrace",
+            "overbrace",
+            "attach(",
+            "\\underbrace",
+            "\\overbrace"
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "All'interno dei blocchi matematici ($ ... $), tutte le funzioni non matematiche di testo, layout o disegno (`text`, `rect`, `grid`, `circle`, `box`, `ellipse`), anche quando passate come argomenti a parametri di funzioni matematiche (es. `attach(Delta, b: #text(fill: teal)[...])`), devono SEMPRE essere precedute dal cancelletto `#` (es. `#text(fill: red)[...]`, `#circle(radius: 1em)[$n$]`).",
+        "parole_chiave": [
+            "text(",
+            "rect(",
+            "grid(",
+            "circle(",
+            "box(",
+            "unclosed delimiter"
+        ],
+        "generale": true,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Per i vettori usa la sintassi nativa `arrow(variabile)`, ad esempio `arrow(p)`.",
+        "parole_chiave": [
+            "\\vec",
+            "vec(",
+            "arrow("
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Nei blocchi matematici racchiudi sempre le parole e le unità di misura tra virgolette doppie (es. `1 \"cm\"^2`, `10 \"s\"`, `3 \"mol\"`). Non usare testo libero né funzioni come `upright(cm)` senza virgolette.",
+        "parole_chiave": [
+            "upright(",
+            "\\mathrm",
+            "\\text",
+            "unknown variable"
+        ],
+        "generale": true,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Mantieni gli apici sulle variabili (es. `k'`) senza generare parole fittizie da errori OCR. Per i simboli di disuguaglianza usa esclusivamente i caratteri standard (`>=`, `<=`, `>`, `<`) senza inventare comandi inesistenti come `less.gtr`.",
+        "parole_chiave": [
+            "less.",
+            "gtr",
+            "Mackenzie"
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Per colorare il testo usa i comandi del template `#rosso[...]`, `#blu[...]`, `#verde[...]` (dentro una formula `#rosso[$...$]`); se serve un altro colore usa `#text(fill: colore)[...]`. Non passare spessori o somme al parametro fill (vietata la sintassi `fill: red + 1pt`).",
+        "parole_chiave": [
+            "fill:",
+            "#text(fill",
+            "\\color",
+            "\\textcolor"
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Se una frase o testo su più righe è racchiuso tra grandi parentesi tonde, non usare `mat(...)`: usa parentesi matematiche contenenti testo puro, ad esempio `$ ( #text[prima riga \\ seconda riga] ) $`.",
+        "parole_chiave": [
+            "mat(",
+            "\\begin{pmatrix}",
+            "\\left("
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Per note a margine affiancate a una formula usa `#grid(columns: (1fr, 14em), gutter: 1em, [formula], nota[testo])`. Assicurati di bilanciare le quadre `[...]` per ogni cella e di chiudere sempre la tonda finale della funzione.",
+        "parole_chiave": [
+            "grid(",
+            "nota["
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Per formule o sistemi raggruppati da parentesi graffa usa esclusivamente la funzione nativa `cases(...)`. Non usare costrutti errati come `attach(delim: \"{\", ...)`.",
+        "parole_chiave": [
+            "cases",
+            "\\begin{cases}",
+            "delim",
+            "\\left\\{"
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "La funzione `line()` non accetta `stroke: none`: per creare spaziature vuote usa `#v(...)` o `#h(...)`. Per percorsi a più vertici non usare `path(...)` né array di punti a `curve(...)`, ma usa `curve(curve.move((x, y)), curve.line((x, y)), ...)`; per segmenti singoli usa `line(start: (...), end: (...))`.",
+        "parole_chiave": [
+            "line(",
+            "curve(",
+            "path(",
+            "stroke: none"
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "La funzione `stack()` non accetta il parametro `align:`; usa `#grid(align: ...)` oppure applica `#align(...)` ai singoli blocchi.",
+        "parole_chiave": [
+            "stack("
+        ],
+        "generale": false,
+        "creata": "2026-11-27T00:00:00"
+    }
 ]

@@ -39,7 +39,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   rosso: _colore(rgb("c0392b")), blu: _colore(rgb("1f5fbf")), verde: _colore(rgb("138d75")),
   ket: psi => $|#psi ⟩$, bra: psi => $⟨ #psi|$, braket: (psi, phi) => $⟨ #psi | #phi ⟩$,
   valutato: (e, ..c) => $lr(#e mid(|))_(#c.pos().join[, ])$,
-  senza: (..e) => e.pos().join[, ], annota: (n, ..e) => e.pos().join[, ], riga: _ => [],
+  evidenza: (..e) => math.display(e.pos().join[, ]), senza: (..e) => e.pos().join[, ], annota: (n, ..e) => e.pos().join[, ], riga: _ => [],
   grid: _solo, table: _solo, stack: _solo, columns: _solo, place: _solo, move: _solo, rotate: _solo,
   scale: _solo, pad: _solo, align: _solo, block: _solo, hide: _solo, figure: _solo, page: _solo,
   heading: _solo, footnote: _solo, box: _forma, rect: _forma, square: _forma, circle: _forma, ellipse: _forma,
@@ -66,7 +66,17 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   aria; _segna(id, n, "s"); math.attach(math.limits(e.pos().join[, ]), 
   t: box(width: 0pt, height: 0.6em, baseline: 0.6em, place(bottom + left, _meta((id, n, "a")))),
   b: box(width: 0pt, height: 0.6em, place(top + left, _meta((id, n, "b"))))); _segna(id, n, "d"); aria }
-#let _etichetta(a, w) = box(width: w, inset: (x: 2pt, y: 1.5pt), text(size: 9pt, fill: _tinte.at(a.colore), { set par(justify: false); set align(center); _t(a.testo) }))
+// Una nota breve è una semplice scritta; una lunga (oltre metà della larghezza) sta in un riquadro grigio, che si allarga
+// quanto serve. Le formule in evidenza restano sulla riga del testo, così la nota si sviluppa in orizzontale.
+#let NOTA_LUNGA = 0.5
+#let _etichetta(a, w, lunga: false) = box(
+  width: w, inset: if lunga { (x: 9pt, y: 6pt) } else { (x: 2pt, y: 1.5pt) },
+  fill: if lunga { luma(243) }, radius: if lunga { 2pt } else { 0pt }, stroke: if lunga { (left: 2pt + _tinte.at(a.colore)) },
+  text(size: 9pt, fill: _tinte.at(a.colore), {
+    set par(justify: false)
+    set align(if lunga { left } else { center })
+    _t(a.testo)
+  }))
 // Dispone le note a livelli. Ogni nota sta tra le verticali delle note vicine non ancora disposte e contiene la propria:
 // così i connettori sono segmenti dritti che non attraversano mai un'altra nota.
 #let _piano(id, riga, lato, note, W) = {
@@ -91,7 +101,8 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
       let dx = if i + 1 < vv.len() { let p = vv.at(i + 1).x; p - calc.min(5pt, (p - vv.at(i).x) / 2) } else { W }
       for q in occupati { if q.x1 <= vv.at(i).x { sx = calc.max(sx, q.x1 + 8pt) } else { dx = calc.min(dx, q.x0 - 8pt) } }
       (sx, calc.max(dx, sx + 1pt)) }
-    let w = v.map(p => calc.min(measure(_etichetta(p.a, auto)).width + 1pt, 0.6 * W))
+    let lunga = v.map(p => measure(_etichetta(p.a, auto)).width > NOTA_LUNGA * W)
+    let w = v.zip(lunga).map(((p, l)) => calc.min(measure(_etichetta(p.a, auto, lunga: l)).width + 1pt, W))
     let manca(i) = { let (sx, dx) = spazio(i, ()); (w.at(i) - (dx - sx)) / 1pt }
     let (messi, occ, alto) = ((), (), 0pt)
     for i in range(v.len()).sorted(key: manca) {
@@ -100,11 +111,11 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
       if messi.len() > 0 and (dx - sx < w.at(i) or p.x < sx or p.x > dx) { continue }
       let larg = calc.min(w.at(i), dx - sx)
       let x = calc.max(sx, calc.min(p.x - larg / 2, dx - larg))
-      let h = measure(_etichetta(p.a, larg)).height
+      let h = measure(_etichetta(p.a, larg, lunga: lunga.at(i))).height
       messi.push(i)
       occ.push((x0: x, x1: x + larg))
       alto = calc.max(alto, h)
-      posti.push((..p, lx: x, w: larg, y: y, h: h))
+      posti.push((..p, lx: x, w: larg, y: y, h: h, lunga: lunga.at(i)))
     }
     v = range(v.len()).filter(i => i not in messi).map(i => vv.at(i))
     y += alto + 5pt
@@ -164,8 +175,10 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
         let da = if giu { p.y1 } else { p.y0 }
         let al = bordo + (if giu { p.y - 1pt } else { 1pt - p.y })
         place(top + left, line(start: (p.x, da), end: (p.x, al), stroke: 0.7pt + c))
-        if p.a.segno != "graffa" { let z = if giu { -4pt } else { 4pt }; place(top + left, polygon(fill: c, (p.x, al), (p.x - 2pt, al + z), (p.x + 2pt, al + z))) }
-        place(top + left, dx: p.lx, dy: if giu { bordo + p.y } else { bordo - p.y - p.h }, _etichetta(p.a, p.w))
+        // Da un commento lungo la freccia va verso la formula, da un pezzo segnato va verso la sua scritta.
+        if p.lunga and p.a.segno == "freccia" { let z = if giu { 4pt } else { -4pt }; place(top + left, polygon(fill: c, (p.x, da), (p.x - 2pt, da + z), (p.x + 2pt, da + z))) }
+        else if p.a.segno != "graffa" { let z = if giu { -4pt } else { 4pt }; place(top + left, polygon(fill: c, (p.x, al), (p.x - 2pt, al + z), (p.x + 2pt, al + z))) }
+        place(top + left, dx: p.lx, dy: if giu { bordo + p.y } else { bordo - p.y - p.h }, _etichetta(p.a, p.w, lunga: p.lunga))
       }
     }
   }

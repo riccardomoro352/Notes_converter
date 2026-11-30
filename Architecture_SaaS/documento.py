@@ -206,7 +206,7 @@ def _formula(codice, note, usate):
                 pezzi.append(f"annota(#{n},")
                 nota = note[n]
                 voci.append((k, f'(n: {n}, riga: {k}, lato: "{_lato(riga, m.start(), nota.lato)}", '
-                                f'segno: "{nota.segno}", colore: "{nota.colore}", testo: {_campo(nota.testo)}), '))
+                                f'segno: "{nota.segno}", colore: "{nota.colore}", testo: {_campo(_in_riga(nota.testo))}), '))
             fine = m.end()
         righe[k] = "".join(pezzi) + riga[fine:]
     if not voci:
@@ -215,6 +215,16 @@ def _formula(codice, note, usate):
     misure = "".join(f"({k}, {_campo(righe[k].replace('&', ''))}), " for k in con_note)
     testo = " \\ ".join(r + (f" riga(#{k})" if k in con_note else "") for k, r in enumerate(righe))
     return f"(codice: {_campo(testo)}, righe: ({misure}), note: ({''.join(v for _, v in voci)}))"
+
+
+def _in_riga(testo):
+    """Le formule in evidenza `$ ... $` di una nota restano sulla riga del testo, a grandezza piena."""
+    def in_linea(m):
+        formula = m.group(0)[1:-1]
+        if not (formula[:1].isspace() and formula[-1:].isspace()) or "&" in formula or "\\ " in formula:
+            return m.group(0)
+        return f"$evidenza({formula.strip()})$"
+    return re.sub(r"\$[^$]+\$", in_linea, testo)
 
 
 def note_scollegate(b):

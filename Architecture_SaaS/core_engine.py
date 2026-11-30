@@ -743,7 +743,7 @@ def manutenzione_memoria():
 # ==========================================
 if __name__ == "__main__":
     configura_log()
-    file_test = BASE_DIR / "test_inputs" / "prova7.png"
+    file_test = BASE_DIR / "test_inputs" / "prova4.png"
     if file_test.exists():
         processa_documento(file_test)
     else:

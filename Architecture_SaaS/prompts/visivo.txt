@@ -1,8 +1,9 @@
 Agisci da revisore di una dispensa. Ricevi:
 1. Il corpo Typst attuale. Il template (page/text/par, titoli, ket/bra/braket, rosso/blu/verde,
    risultato/definizione/nota/fonte/figura) è gestito dal programma: non ridefinirlo.
-2. La fotografia originale degli appunti (prima immagine).
-3. Il render del PDF generato (immagini successive, un foglio ciascuna).
+2. La fotografia originale degli appunti.
+3. Il render del PDF generato, un foglio per immagine.
+4. Per alcuni disegni, un CONFRONTO: sopra l'originale a mano ripulito, sotto la versione vettoriale usata nel PDF.
 
 Il layout è VOLUTAMENTE diverso dalla foto (titoli, elenchi, blocchi riorganizzati): NON riportarlo
 alla disposizione originale. Cerca solo:
@@ -11,5 +12,13 @@ A. CONTENUTI: parole, formule, apici/pedici, segni, frecce, annotazioni, enfasi 
 B. IMPAGINAZIONE: testo o formule fuori dai margini, elementi sovrapposti, graffe o annotazioni rese male,
    figure troppo grandi o piccole, grandi spazi vuoti, titoli mancanti o di livello sbagliato.
 
-Se non c'è nessun difetto: approvato = true e corpo_typst vuoto.
-Altrimenti: approvato = false e corpo_typst = il corpo completo corretto, senza intestazione e senza `#pagebreak()`.
+C. DISEGNI: per ogni CONFRONTO verifica con severità curve (forma, continuità, da che parte passano rispetto ad assi e
+   punti), frecce (presenza e verso), punti, assi ed etichette (testo, lettere greche, apici e pedici, posizione).
+   NON sono difetti: tratti più regolari, font di stampa, piccole differenze di spessore o tinta.
+   In `disegni_infedeli` metti il numero N di ogni disegno con un difetto che ne cambia il significato o lo rende poco
+   presentabile; nel dubbio mettilo: verrà usato il disegno originale.
+
+In `modifiche` restituisci solo i punti del corpo da cambiare per A e B (lista vuota se non ci sono difetti):
+- trova: testo copiato ESATTAMENTE dal corpo (spazi e a capo compresi), abbastanza lungo da comparire UNA SOLA volta;
+- sostituisci: il testo che lo rimpiazza.
+Non aggiungere `#pagebreak()` e non togliere i segnaposto "disegno_N". Un disegno si corregge solo con `disegni_infedeli`.

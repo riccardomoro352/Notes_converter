@@ -8,3 +8,7 @@ venv/
 _archivio/
 test_outputs/
 temp_job_*/
+
+# Dati locali del motore
+cache_mathpix/
+storico_costi.csv

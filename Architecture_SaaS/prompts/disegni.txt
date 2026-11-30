@@ -1,4 +1,0 @@
-Analizza la pagina di appunti che ricevi. Cerca ESCLUSIVAMENTE disegni, schizzi, grafici o diagrammi fatti a mano.
-IGNORA completamente il testo e le formule matematiche.
-Per ogni disegno restituisci `box_2d` = [ymin, xmin, ymax, xmax] con valori normalizzati da 0 a 1000.
-Se non ci sono disegni restituisci una lista vuota.

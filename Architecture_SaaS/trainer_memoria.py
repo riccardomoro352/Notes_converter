@@ -26,6 +26,7 @@ from comune import CARTELLA_OUTPUT, FILE_LOG, carica_prompt, chiedi_gemini, conf
 from correzioni_typst import (
     aggiungi_correzione_appresa, descrivi_correzioni, pattern_appresi, verifica_correzione,
 )
+from costi import nuova_run
 from memoria_regole import FILE_REGOLE, Regola, carica_regole, salva_regole
 
 LOG_PER_CHIAMATA = 15          # log inviati in un'unica richiesta
@@ -223,7 +224,7 @@ def estrai_regole():
                     f"CORREZIONI GIÀ AUTOMATICHE NEL CODICE:\n{descrivi_correzioni()}")
         errori = "\n\n".join(formatta_log(i + 1, voce) for i, voce in enumerate(lotto))
         try:
-            risposta = chiedi_gemini([contesto, errori], schema=RisultatoAnalisi, system=PROMPT_ESTRAZIONE)
+            risposta = chiedi_gemini("trainer", [contesto, errori], PROMPT_ESTRAZIONE, RisultatoAnalisi)
         except Exception as e:
             log.error(f"   ❌ Errore API sul lotto {inizio // LOG_PER_CHIAMATA + 1}, lo riprovo al prossimo avvio: {e}")
             continue
@@ -260,7 +261,7 @@ def consolida_regole():
     log.info(f"🧹 Consolido {len(regole)} regole...")
     richiesta = (f"CORREZIONI GIÀ AUTOMATICHE NEL CODICE:\n{descrivi_correzioni()}\n\n"
                  f"REGOLE ATTUALI:\n{elenco_regole(regole)}")
-    risposta = chiedi_gemini([richiesta], schema=ElencoRegole, system=PROMPT_CONSOLIDAMENTO)
+    risposta = chiedi_gemini("consolidamento", [richiesta], PROMPT_CONSOLIDAMENTO, ElencoRegole)
     consolidate = [a_regola(p) for p in risposta.regole if p.testo.strip()]
     if not consolidate:
         log.error("❌ Risposta vuota, regole lasciate invariate.")
@@ -279,7 +280,11 @@ if __name__ == "__main__":
     configura_log()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--consolida", action="store_true", help="unisce e deduplica le regole esistenti")
-    if parser.parse_args().consolida:
-        consolida_regole()
-    else:
-        estrai_regole()
+    consolida = parser.parse_args().consolida
+    with nuova_run() as costi:
+        try:
+            consolida_regole() if consolida else estrai_regole()
+        finally:
+            if costi.fasi:
+                log.info(costi.riepilogo())
+                costi.salva("consolidamento" if consolida else "trainer")

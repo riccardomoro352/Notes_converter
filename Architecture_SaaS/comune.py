@@ -13,6 +13,8 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from costi import registro
+
 # ==========================================
 # CONFIGURAZIONE
 # ==========================================
@@ -26,8 +28,13 @@ load_dotenv(BASE_DIR / ".env")
 MODELLO = "gemini-3.8-flash"
 TIMEOUT_GEMINI_MS = 300_000        # una singola richiesta (le pagine dense richiedono molto output)
 TENTATIVI_API = 4
+TENTATIVI_JSON = 2                 # risposte non valide: si pagano, quindi un solo nuovo tentativo
 ATTESA_BASE_S = 2                  # backoff: 2s, 4s, 8s (+ jitter casuale)
 CODICI_RITENTABILI = {408, 429, 500, 502, 503, 504}
+
+# Ragionamento per fase ("MINIMAL", "LOW", "MEDIUM", "HIGH"); se assente, default del modello.
+# I token di ragionamento si pagano come output: il riepilogo dei costi mostra quanto pesano.
+THINKING = {}
 
 log = logging.getLogger("notes_converter")
 client = genai.Client(
@@ -66,39 +73,45 @@ class RispostaNonValida(Exception):
     """Gemini ha risposto, ma il JSON non rispetta lo schema richiesto."""
 
 
-def chiedi_gemini(contents, schema=None, system=None, thinking=None, risoluzione=None):
-    """Chiamata unica a Gemini con retry e backoff sugli errori temporanei.
+def chiedi_gemini(fase, contents, system, schema):
+    """Chiamata unica a Gemini: output JSON validato, retry sugli errori temporanei, costo registrato.
 
-    - schema: modello Pydantic (o list[...]) -> restituisce l'oggetto già validato.
+    - fase: nome con cui la chiamata compare nel riepilogo dei costi.
     - system: istruzioni statiche. Tenerle qui, identiche tra le chiamate, e mettere
       in `contents` solo le parti variabili permette la cache implicita del prefisso.
-    - thinking: livello di ragionamento ("LOW", "MEDIUM", "HIGH"), None = default del modello.
-    - risoluzione: types.MediaResolution per le immagini, None = default.
+    - schema: modello Pydantic della risposta.
     """
+    thinking = THINKING.get(fase)
     config = types.GenerateContentConfig(
         system_instruction=system,
-        response_mime_type="application/json" if schema else None,
+        response_mime_type="application/json",
         response_schema=schema,
         thinking_config=types.ThinkingConfig(thinking_level=thinking) if thinking else None,
-        media_resolution=risoluzione,
     )
+    non_valide = 0
     for tentativo in range(TENTATIVI_API):
         ultimo = tentativo == TENTATIVI_API - 1
         try:
             risposta = client.models.generate_content(model=MODELLO, contents=contents, config=config)
-            if schema is None:
-                return (risposta.text or "").strip()
+            registro().gemini(fase, MODELLO, risposta.usage_metadata)  # anche se poi il JSON non è valido
             if risposta.parsed is None:
                 raise RispostaNonValida(f"JSON non conforme allo schema: {(risposta.text or '')[:200]}")
             return risposta.parsed
         except genai_errors.APIError as e:
+            registro().fallita(fase, addebito_incerto=e.code in (408, 504))
             if e.code not in CODICI_RITENTABILI or ultimo:
                 raise
             motivo = f"errore {e.code}"
-        except (httpx.TransportError, RispostaNonValida) as e:  # rete, timeout, JSON troncato
+        except httpx.TransportError as e:  # rete, timeout
+            registro().fallita(fase, addebito_incerto=True)
             if ultimo:
                 raise
             motivo = type(e).__name__
+        except RispostaNonValida:
+            non_valide += 1
+            if non_valide >= TENTATIVI_JSON or ultimo:
+                raise
+            motivo = "risposta JSON non valida"
         attesa = attesa_backoff(tentativo)
         log.warning(f"   ⏳ Gemini: {motivo}, nuovo tentativo tra {attesa:.0f}s...")
         time.sleep(attesa)

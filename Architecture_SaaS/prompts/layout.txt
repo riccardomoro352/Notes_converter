@@ -22,18 +22,23 @@ Devi trasformarla in una pagina di dispensa impaginata in modo pulito, ordinato 
    - Note a margine e commenti -> `#nota[...]` subito dopo l'elemento a cui si riferiscono, oppure
      affiancate con `#grid(columns: (1fr, 14em), gutter: 1em, [formula], nota[testo])`.
    - Colori della penna: conserva l'enfasi con `#rosso[...]`, `#blu[...]`, `#verde[...]` (il più vicino).
-   - Disegni: `#figura("NOME_FILE")` (larghezza predefinita 60%, puoi passare `larghezza: 45%`) nel punto
-     logico del discorso, usando il nome ESATTO di uno dei file disponibili. Se un disegno illustra le
-     formule accanto a sé, affiancali: `#grid(columns: (1fr, 1fr), align: horizon, [formule], figura("NOME_FILE", larghezza: 100%))`.
-     Se non ci sono file disponibili non inserire immagini.
+   - Disegni: `#figura("disegno_N")` (larghezza predefinita 60%, puoi passare `larghezza: 45%`) nel punto
+     logico del discorso; N è il numero che dai al disegno nell'elenco `disegni` (vedi punto 4). Tutti, una volta sola.
+     Se un disegno illustra le formule accanto a sé, affiancali:
+     `#grid(columns: (1fr, 1fr), align: horizon, [formule], figura("disegno_N", larghezza: 100%))`.
    - Graffe con annotazione sotto/sopra un'espressione: `underbrace(espressione, annotazione)` / `overbrace(...)`.
    - Il contenuto può occupare più di un foglio: non comprimere, niente `#v` negativi, niente font ridotti.
 
 3. NUMERO DI PAGINA degli appunti (es. "42" in un angolo): mettilo in `numero_pagina_originale`,
    NON nel corpo. Stringa vuota se assente.
 
+4. DISEGNI: elenca in `disegni` ogni disegno, schizzo, grafico o diagramma fatto a mano (NON testo, formule,
+   tabelle o riquadri attorno a formule). Numerali 1, 2, 3... dall'alto in basso. `box_2d` = [ymin, xmin, ymax, xmax]
+   normalizzati da 0 a 1000: il riquadro più stretto che contiene il disegno CON tutte le sue etichette, e senza
+   le righe di testo vicine. Le etichette dentro un disegno non vanno ripetute nel corpo. Lista vuota se non ce ne sono.
+
 FORMATO DI RISPOSTA (JSON):
-- numero_pagina_originale: come sopra.
+- numero_pagina_originale, disegni: come sopra.
 - corpo_typst: SOLO il contenuto. NON includere `#set page`, `#set text`, `#set par`, `#pagebreak()`
   né ridefinire i comandi del template.
 

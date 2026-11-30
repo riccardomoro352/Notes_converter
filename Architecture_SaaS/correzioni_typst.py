@@ -22,7 +22,7 @@ from typst_utils import INTESTAZIONE, compila, riga_errore
 FILE_CORREZIONI_APPRESE = Path(__file__).resolve().parent / "correzioni_apprese.json"
 MAX_LUNGHEZZA_PATTERN = 300  # pattern lunghi = rischio di regex lente o troppo specifiche
 
-_GRECHE = (
+GRECHE = (
     "alpha beta gamma delta zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau "
     "upsilon chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega"
 ).split()
@@ -49,7 +49,7 @@ _LATEX_A_TYPST = {
     "langle": "⟨", "rangle": "⟩",
     "epsilon": "epsilon.alt", "varepsilon": "epsilon",
     "phi": "phi.alt", "varphi": "phi", "vartheta": "theta.alt",
-    **{g: g for g in _GRECHE},
+    **{g: g for g in GRECHE},
 }
 
 # (pattern, sostituzione, descrizione leggibile per il trainer)

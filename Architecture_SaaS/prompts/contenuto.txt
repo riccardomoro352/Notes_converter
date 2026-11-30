@@ -13,23 +13,28 @@ la fa il programma: tu non decidi posizioni, colonne, spazi o dimensioni, e non 
 
 2. ORDINE LOGICO (non spaziale)
    - I blocchi seguono il filo del discorso, come in un libro letto dall'alto in basso.
-   - Un contenuto scritto di lato, a metà pagina o collegato da una freccia va subito DOPO ciò a cui si riferisce.
+   - Un contenuto scritto di lato (disegni a parte), a metà pagina o collegato da una freccia va subito DOPO ciò a cui si riferisce.
      Se è un passaggio del ragionamento diventa "paragrafo" o "formula"; se è un commento diventa "nota".
-   - Una freccia che collega due zone della pagina non si disegna: si traduce nell'ordine dei blocchi o nella
+   - Una freccia da un commento a una formula, anche se lunga e tra zone lontane, è una NOTA DI FORMULA (vedi SKILL).
+   - Ogni altra freccia che collega due zone della pagina non si disegna: si traduce nell'ordine dei blocchi o nella
      `etichetta` della nota. Le frecce di deduzione (→, ⇒) restano, come simbolo, all'inizio del testo o della formula.
-   - Le scritte che annotano un pezzo di formula: se brevi restano con `underbrace`/`overbrace`; altrimenti diventano una
-     "nota" subito dopo, con in `etichetta` il pezzo di formula a cui si riferiscono (es. `$e^(i k x)$`).
+   - Le scritte collegate a un PEZZO di formula (linea, parentesi, riquadro, cerchio, freccia) non diventano blocchi:
+     vanno in `note_formula` del blocco di quella formula (vedi SKILL: NOTE COLLEGATE A UN PEZZO DI FORMULA).
 
-3. TIPI DI BLOCCO (usa i campi indicati; gli altri vuoti: "", [], 0)
+3. TIPI DI BLOCCO (usa i campi indicati; `accanto_a` vale per tutti, vedi SKILL: DISEGNI A LATO DEL TESTO;
+   gli altri vuoti: "", [], 0, cornice "nessuna")
    - titolo: nuovo argomento (scritta in maiuscolo, evidenziata, isolata). `testo` = il titolo, `etichetta` =
      l'eventuale fonte, es. "(Mandl-Shaw 3.4)". Non inventare titoli.
    - sottotitolo: come titolo, per una parte dell'argomento.
    - paragrafo: `testo`, poi in `formule` le formule in evidenza che lo concludono.
    - punto: una voce di elenco. `testo`, poi `formule`. `etichetta` = il numero se è numerato ("1)"), altrimenti "".
    - formula: solo `formule`, quando non c'è testo che le introduce.
-   - definizione / risultato: contenuti incorniciati o messi in risalto. `testo` e/o `formule`; `etichetta` = il nome
-     SOLO se è scritto negli appunti.
-   - nota: commento, osservazione laterale, promemoria. `testo` e/o `formule`; `etichetta` = a cosa si riferisce, o "".
+   - risultato: contenuto racchiuso in un rettangolo (vedi SKILL: RISULTATI INCORNICIATI). `testo` e/o `formule`;
+     `etichetta` = il nome, se c'è; `cornice` = il colore del rettangolo.
+   - definizione: definizione messa in risalto ma senza rettangolo; `etichetta` = il nome SOLO se è scritto negli appunti.
+   - nota: commento, osservazione laterale, promemoria NON collegati a un pezzo preciso di una formula. 
+     `testo` e/o `formule`; `etichetta` = il pezzo di formula tra $...$ o le parole, scritte negli appunti, a cui si
+     riferisce; altrimenti "". Non inventare titoli per le note.
    - tabella: `tabella` = righe di celle; `etichetta` = il titolo, se c'è.
    - disegno: `disegno` = numero del disegno; `testo` = le scritte che lo descrivono ma stanno fuori dal disegno.
 
@@ -41,10 +46,11 @@ la fa il programma: tu non decidi posizioni, colonne, spazi o dimensioni, e non 
 5. NUMERO DI PAGINA degli appunti (es. "42" in un angolo): in `numero_pagina_originale`, non nei blocchi. "" se assente.
 
 COME SI SCRIVONO I CAMPI
-- `testo`, `etichetta`, celle: testo semplice, formule in linea tra $...$ in sintassi Typst. Niente a capo, niente LaTeX.
+- `testo`, `etichetta`, celle, testo delle note: testo semplice, formule in linea tra $...$ in sintassi Typst. Niente a capo, niente LaTeX.
+  Nel testo le frecce sono caratteri: → ⟶ ⇒.
 - `formule`: una formula Typst per voce, SENZA i $. Una derivazione a più passaggi è una voce sola, allineata con `&` e
   andata a capo con ` \ `. Spezza su più righe le formule lunghe.
-- Colori della penna: `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo; `rosso(...)`, `blu(...)`, `verde(...)` in una formula.
+- Colori della penna (vedi SKILL: COLORI): `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo; `rosso(...)`, `blu(...)`, `verde(...)` in una formula.
 - In una formula: `ket(x)`, `bra(x)`, `braket(x, y)`; `valutato(espressione, k_0 = omega_k)` per la barra di valutazione;
-  `underbrace(espressione, annotazione)`; parole tra virgolette ("se"); vettori `arrow(k)`; `cases(...)`, `mat(...)`.
+  `annota(n, pezzo)` per il pezzo a cui è collegata la nota n; parole tra virgolette ("se"); vettori `arrow(k)`; `cases(...)`, `mat(...)`.
 - VIETATI: grid, table, place, align, box, rect, block, v, text, set, show, image e ogni altro comando di layout.

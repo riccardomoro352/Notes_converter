@@ -32,7 +32,7 @@ automaticamente dal codice: entrambi gli elenchi ti vengono forniti. Se un error
 Il codice è il contenuto di blocchi di testo e formule: l'impaginazione la fa il programma, quindi le regole NON devono
 mai suggerire comandi di layout (grid, box, align, stack, v...). Comandi già definiti, da non contraddire:
 ket(x), bra(x), braket(x, y), valutato(espressione, condizione); colori #rosso[...] #blu[...] #verde[...] nel testo e
-rosso(...) blu(...) verde(...) nelle formule; le graffe annotate si scrivono `underbrace(espressione, annotazione)`.
+rosso(...) blu(...) verde(...) nelle formule; i pezzi di formula collegati a una nota si marcano con `annota(n, pezzo)`.
 
 ESEMPI DI STILE PER LE REGOLE:
 - "In Typst non usare la variabile inesistente phantom, usa hide() per nascondere il testo."

@@ -1,6 +1,6 @@
 [
     {
-        "testo": "Nei blocchi matematici invoca le funzioni matematiche senza cancelletto e senza prefisso `#math.` (es. `attach(=, t: triangle)` o `cases(...)`). Per le graffe con annotazione usa `underbrace(espressione, annotazione)` / `overbrace(espressione, annotazione)` senza cancelletto (es. `underbrace(i Delta^+(x' - x), = -Delta^-(x - x'))`).",
+        "testo": "Nei blocchi matematici invoca le funzioni matematiche senza cancelletto e senza prefisso `#math.` (es. `attach(=, t: triangle)` o `cases(...)`).",
         "parole_chiave": [
             "#math.",
             "underbrace",

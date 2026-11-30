@@ -1,0 +1,17 @@
+SKILL: COLORI
+Negli appunti il colore della penna ha un significato: collega simboli, evidenzia parole, distingue commenti. Va riportato
+su ESATTAMENTE le stesse parole e gli stessi simboli. Nero, grigio e quadretti del foglio non sono colori.
+
+- Leggi ogni riga due volte: prima il contenuto, poi il colore simbolo per simbolo. Il colore cambia spesso a metà formula e
+  su un solo carattere: un segno, un indice, un differenziale, una disuguaglianza finale.
+- Nel testo: `#rosso[parole]`. In una formula: `rosso(simboli)`, anche su un segno o un operatore da solo.
+  - k₀ = ± ω_k con ± rosso e ω_k verde: `k_0 = rosso(plus.minus) verde(omega_k)`
+  - ∫d³k dk₀ con dk₀ verde: `integral d^3 k verde(d k_0)`
+  - ... > 0 "stati a E positiva", tutto blu dal segno in poi: `k_0 phi^+(x) blu(> 0) quad blu("stati a E positiva")`
+- Colora solo il tratto colorato: se in δ(k₀ - ω_k) è verde solo ω_k, scrivi `delta(k_0 - verde(omega_k))`. Se il colore
+  copre solo l'indice: `x_(rosso(i))`.
+- Un intero commento o un'intera formula colorata va colorata per intero, parole e simboli. Il testo con formule in linea
+  si colora così: `#blu[riscriviamo $delta(k^2)$ e poi]`. Una formula su più righe si colora riga per riga, separatamente
+  a sinistra e a destra di `&`, perché `&` e ` \ ` non possono stare dentro un colore.
+- Azzurro = blu. Arancione o rosa scuro = rosso. L'evidenziatore non è un colore della penna.
+- Lo stesso simbolo può essere colorato in un punto e nero in un altro: segui la foto, non uniformare.

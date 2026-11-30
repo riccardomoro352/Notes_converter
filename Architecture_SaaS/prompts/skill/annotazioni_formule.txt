@@ -1,0 +1,39 @@
+SKILL: NOTE COLLEGATE A UN PEZZO DI FORMULA
+Negli appunti una parte di una formula è spesso segnata e unita a una scritta che la commenta. Il programma ridisegna
+segno, connettore e nota: tu devi dire QUALE pezzo e QUALE nota.
+
+Come riconoscerle: una linea sotto o sopra il pezzo, da cui parte una stanghetta o una freccia; una parentesi orizzontale
+(quadra o graffa) sotto o sopra; un riquadro o un cerchio attorno al pezzo; una freccia che parte da un simbolo.
+La scritta può stare sotto, sopra, di lato o lontano: segui la linea da un capo all'altro. Anche una scritta accostata al
+segno senza linea (es. "= L scalare" accanto a un cerchio) è la sua nota. Segno e nota hanno di solito lo stesso colore.
+
+Come si scrivono:
+1. Nella formula racchiudi il pezzo in `annota(n, pezzo)`, con n = 1, 2, 3... numerando da capo in ogni blocco.
+2. In `note_formula` dello stesso blocco aggiungi la nota con lo stesso `numero`:
+   - testo: la scritta così com'è, formule in linea tra $...$ ("coeff. $a(arrow(k))$"); niente comandi di colore, a meno
+     che una parte abbia un colore diverso dal resto;
+   - segno: sottolineatura (linea), graffa (parentesi orizzontale), riquadro, cerchio, freccia (solo una freccia, nessun
+     segno attorno al pezzo);
+   - colore della penna di segno e nota: nero, rosso, blu, verde;
+   - lato: "sopra" se il segno o la freccia stanno sopra il pezzo, altrimenti "sotto".
+
+Il pezzo è ESATTAMENTE ciò che il segno copre: guarda sopra quale simbolo comincia e sopra quale finisce, confrontando i
+bordi con i simboli vicini. Non allargarlo al fattore o al termine intero, non restringerlo a un simbolo solo.
+- Parentesi sotto f(k)/2ω_k e la sua barra di valutazione, ma non sotto l'esponenziale che segue:
+  `annota(1, valutato(frac(f(k), 2 omega_k), k_0 = omega_k)) dot e^(-i omega_k x^0)`
+- Linea sotto una parte dell'esponente: `e^(+i omega_k x^0 annota(3, + i arrow(k) dot arrow(x)))`
+- Due pezzi vicini nello stesso esponente: `e^(i annota(1, omega^i) annota(2, frac(sigma^i, 2)))`
+- Cerchio attorno all'ultimo simbolo: `integral d^4 x annota(1, cal(L)')`
+
+Regole:
+- Le parentesi dentro `annota` sono bilanciate e il pezzo sta su una riga sola (niente ` \ ` né `&` dentro).
+- Un numero per ogni pezzo segnato. Se due pezzi hanno la stessa scritta, usa due numeri e ripeti il testo.
+- Niente `underbrace`/`overbrace`: ogni parentesi con scritta è una nota con segno "graffa".
+- Una linea, un cerchio o una cornice SENZA scritta collegata non sono note.
+- Il pezzo segnato deve stare in `formule`: se è in linea nel testo, sposta quella formula in `formule` dello stesso blocco.
+- Vale anche per i commenti lunghi, di più righe o con formule proprie, scritti lontano e uniti da una freccia alla formula:
+  segno "freccia", e il pezzo è ciò che la punta della freccia tocca. Nel `testo` le formule in evidenza si scrivono con
+  uno spazio dopo il primo $ e prima dell'ultimo: "e usiamo la proprietà: $ delta(g(x)) = ... $". Niente virgola tra le
+  formule se non c'è negli appunti.
+- La freccia che PARTE dalla formula e arriva al commento e quella che parte dal commento e arriva alla formula sono la
+  stessa cosa.

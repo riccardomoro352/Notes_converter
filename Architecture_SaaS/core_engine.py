@@ -45,13 +45,13 @@ from pydantic import BaseModel
 
 from comune import (
     BASE_DIR, CARTELLA_OUTPUT, CODICI_RITENTABILI, FILE_LOG, TENTATIVI_API,
-    attesa_backoff, carica_prompt, chiedi_gemini, configura_log, log,
+    attesa_backoff, carica_prompt, carica_skill, chiedi_gemini, configura_log, log,
 )
 from costi import nel_contesto, nuova_run, registro
 from disegni import (
     confronto_geometrico, estrai_svg, pulisci_ritaglio, renderizza_svg, su_bianco, verifica_viewbox,
 )
-from documento import Blocco, normalizza_blocco, parole_mancanti, rendi_blocco
+from documento import Blocco, normalizza_blocco, note_scollegate, parole_mancanti, rendi_blocco, rendi_blocchi, togli_doppioni
 from memoria_regole import MemoriaRegole, carica_regole
 from memoria_riparazioni import MemoriaRiparazioni
 from trainer_memoria import conta_log_da_processare, consolida_regole, estrai_regole
@@ -92,10 +92,13 @@ _lock_log = threading.Lock()
 # ==========================================
 # PROMPT (istruzioni statiche -> system_instruction, così il prefisso è cacheable)
 # ==========================================
-PROMPT_CONTENUTO = carica_prompt("contenuto")
+# Le "skill" insegnano a riconoscere le abitudini di chi scrive gli appunti: ogni file in prompts/skill/ viene
+# aggiunto da solo alle istruzioni di lettura e di revisione.
+PROMPT_SKILL = carica_skill()
+PROMPT_CONTENUTO = carica_prompt("contenuto") + PROMPT_SKILL
 PROMPT_SVG = carica_prompt("svg")
 PROMPT_RIPARAZIONE = carica_prompt("riparazione")
-PROMPT_REVISIONE = carica_prompt("revisione")
+PROMPT_REVISIONE = carica_prompt("revisione") + PROMPT_SKILL
 
 
 # ==========================================
@@ -189,6 +192,7 @@ class Pagina:
     grafici: dict = field(default_factory=dict)    # N -> file da inserire per il disegno N
     ripuliti: dict = field(default_factory=dict)   # N -> disegno originale ripulito
     confronti: dict = field(default_factory=dict)  # N -> immagine originale/SVG, per la revisione
+    riquadri: dict = field(default_factory=dict)   # N -> (centro x, larghezza) nella foto, in frazione della pagina
     blocchi: list = field(default_factory=list)
     grezzi: list = field(default_factory=list)     # blocchi irrecuperabili, stampati senza interpretarli
     testo_mathpix: str = ""
@@ -216,7 +220,7 @@ class Pagina:
         return rendi_blocco(blocco, self.grafici, grezzo=any(blocco is g for g in self.grezzi))
 
     def corpo(self):
-        return "\n\n".join(self.rendi(b) for b in self.blocchi)
+        return rendi_blocchi(self.blocchi, self.riquadri, self.rendi)
 
     def sorgente(self, corpo=None):
         return self.prefisso() + (self.corpo() if corpo is None else corpo) + "\n"
@@ -309,7 +313,7 @@ def estrai_contenuto(pagina, img):
         PROMPT_CONTENUTO + pagina.memoria.blocco_sistema(), ContenutoPagina,
     )
     pagina.numero_originale = re.sub(r"[^\w-]", "", risultato.numero_pagina_originale)[:10]
-    pagina.blocchi = [b for b in map(normalizza_blocco, risultato.blocchi) if not b.vuoto()]
+    pagina.blocchi = togli_doppioni([b for b in map(normalizza_blocco, risultato.blocchi) if not b.vuoto()])
     if not pagina.blocchi:
         raise ValueError("nessun contenuto riconosciuto nella pagina")
     log.info(f"   {pagina.tag} ✅ Contenuto OK: {len(pagina.blocchi)} blocchi, {len(risultato.disegni)} disegni"
@@ -333,6 +337,7 @@ def ritaglia_disegni(img, disegni, pagina):
         x1, y1 = min(width, xmax / 1000 * width), min(height, ymax / 1000 * height)
         if x1 - x0 < 10 or y1 - y0 < 10:
             continue
+        pagina.riquadri[d.numero] = ((x0 + x1) / 2 / width, (x1 - x0) / width)
         left, top = int(max(0, x0 - margine)), int(max(0, y0 - margine))
         ritaglio = img.crop((left, top, int(min(width, x1 + margine)), int(min(height, y1 + margine))))
         percorso = pagina.cartella / f"disegno_p{pagina.num}_{d.numero}.png"
@@ -366,7 +371,8 @@ def collega_disegni(pagina):
                             f"nel PDF c'è un avviso al suo posto.")
     pagina.blocchi = [b for b in pagina.blocchi if not b.vuoto() or b.tipo == "disegno"]
     for n in sorted(set(pagina.grafici) - visti):
-        pagina.blocchi.append(Blocco(tipo="disegno", etichetta="", testo="", formule=[], tabella=[], disegno=n))
+        pagina.blocchi.append(Blocco(tipo="disegno", etichetta="", testo="", formule=[], note_formula=[], cornice="nessuna", accanto_a=0,
+                                     tabella=[], disegno=n))
         log.warning(f"   {pagina.tag} ⚠️ disegno {n} non collocato nel discorso: aggiunto in fondo alla pagina.")
 
 
@@ -432,7 +438,17 @@ def sostituibile(vecchio, nuovo):
     """Una modifica non può spostare disegni né far sparire contenuto."""
     if (vecchio.tipo == "disegno" or nuovo.tipo == "disegno") and (vecchio.tipo, vecchio.disegno) != (nuovo.tipo, nuovo.disegno):
         return False
+    collegate = lambda b: len(b.note_formula) - len(note_scollegate(b))
+    if collegate(nuovo) < collegate(vecchio):  # una nota unita al suo pezzo di formula non si scollega
+        return False
     return len(nuovo.contenuto()) >= 0.6 * len(vecchio.contenuto())
+
+
+def eredita(nuovo, vecchio):
+    """Un blocco riscritto resta accanto al disegno a cui era legato."""
+    if vecchio.accanto_a and not nuovo.accanto_a and nuovo.tipo != "disegno":
+        nuovo.accanto_a = vecchio.accanto_a
+    return nuovo
 
 
 def ripara_in_locale(pagina, i, errore):
@@ -447,6 +463,7 @@ def ripara_in_locale(pagina, i, errore):
     prova = lambda campo: pagina.riparazioni.prova_cache(campo, errore) or campo
     nuovo = b.model_copy(update={"testo": prova(b.testo), "etichetta": prova(b.etichetta),
                                  "formule": [prova(f) for f in b.formule],
+                                 "note_formula": [n.model_copy(update={"testo": prova(n.testo)}) for n in b.note_formula],
                                  "tabella": [[prova(c) for c in r] for r in b.tabella]})
     if nuovo != b and not errore_blocco(pagina, nuovo):
         pagina.blocchi[i] = nuovo
@@ -469,7 +486,8 @@ def ripara_blocchi(pagina, guasti):
     for r in risposta.blocchi:
         if r.indice not in restano:
             continue
-        vecchio, nuovo = pagina.blocchi[r.indice], normalizza_blocco(r.blocco)
+        vecchio = pagina.blocchi[r.indice]
+        nuovo = eredita(normalizza_blocco(r.blocco), vecchio)
         if not sostituibile(vecchio, nuovo):
             continue
         errore = errore_blocco(pagina, nuovo)
@@ -544,7 +562,9 @@ def rivedi_pagina(pagina, img):
                 render.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
         fuori = fuori_margine(pdf)
         blocchi = elenca_blocchi(enumerate(pagina.blocchi))
+        scollegate = [f"nota {n} del blocco [{i}]" for i, b in enumerate(pagina.blocchi) for n in note_scollegate(b)]
         contenuti = [pagina.memoria.blocco_pertinenti(blocchi) + f"BLOCCHI ATTUALI:\n{blocchi}\n\n"
+                     f"NOTE DI FORMULA NON COLLEGATE: {', '.join(scollegate) or 'nessuna'}\n"
                      f"PAROLE FORSE MANCANTI: {', '.join(mancanti) or 'nessuna'}\n"
                      f"TESTI FUORI DAI MARGINI: {' '.join(fuori) or 'nessuno'}",
                      "FOTO ORIGINALE:", img, "RENDER DEL PDF:", *render]
@@ -585,8 +605,9 @@ def applica_revisione(pagina, modifiche):
         if m.azione == "inserisci_dopo":
             pagina.blocchi.insert(m.indice + 1, nuovo)
         else:
-            pagina.blocchi[m.indice] = nuovo
+            pagina.blocchi[m.indice] = eredita(nuovo, prima[m.indice])
         applicate += 1
+    pagina.blocchi = togli_doppioni(pagina.blocchi)
     if not compila_pagina(pagina)[0]:
         pagina.blocchi = prima
         applicate = 0

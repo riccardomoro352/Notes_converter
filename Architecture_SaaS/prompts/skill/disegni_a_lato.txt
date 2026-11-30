@@ -1,0 +1,18 @@
+SKILL: DISEGNI A LATO DEL TESTO
+Un disegno a sinistra o a destra del testo è collegato al testo che ha di fianco e deve restare lì. Il lato e la dimensione
+li ricava il programma dal `box_2d`: tu devi dire QUALI blocchi gli stanno accanto.
+
+- In ogni blocco scritto di fianco al disegno metti `accanto_a` = numero del disegno. In tutti gli altri, e nel blocco
+  "disegno" stesso, `accanto_a` = 0. Ogni tipo di blocco può stare accanto: formule, risultati, punti, titoli, note...
+- Di fianco vuol dire alla stessa altezza: confronta il bordo superiore e inferiore del disegno (etichette e didascalia
+  comprese) con le righe di testo alla sua sinistra o destra. Un blocco sta accanto se almeno metà della sua altezza cade
+  in quella fascia. I testi sopra o sotto il disegno hanno 0.
+- I blocchi accanto allo stesso disegno sono consecutivi; il blocco "disegno" va subito prima di loro.
+- Le scritte sopra o sotto il disegno che lo descrivono (nella sua stessa colonna) sono la sua didascalia: `testo` del blocco
+  "disegno", non blocchi a parte.
+- Disegno centrato o largo quanto la pagina, senza testo di fianco: nessun blocco ha `accanto_a`.
+- Testo alto quanto la pagina con un disegno piccolo di fianco: solo i blocchi alla stessa altezza.
+
+Esempio: a sinistra "Localizzata sul mass-shell" e sotto il disegno 1 di un cono; alla sua destra un risultato incorniciato
+con il nome e due punti di elenco → blocco disegno 1 (testo = "Localizzata sul mass-shell"), poi risultato, punto, punto,
+tutti e tre con `accanto_a` = 1.

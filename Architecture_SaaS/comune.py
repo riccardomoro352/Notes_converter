@@ -57,6 +57,12 @@ def carica_prompt(nome):
     return (CARTELLA_PROMPT / f"{nome}.txt").read_text(encoding="utf-8").strip()
 
 
+def carica_skill():
+    """Tutte le skill di lettura degli appunti, in ordine di nome (prefisso stabile = cache dei prompt)."""
+    return "".join("\n\n" + f.read_text(encoding="utf-8").strip()
+                   for f in sorted((CARTELLA_PROMPT / "skill").glob("*.txt")))
+
+
 def attesa_backoff(tentativo):
     """Attesa esponenziale con jitter, così le richieste parallele non riprovano tutte insieme."""
     return ATTESA_BASE_S * 2 ** tentativo + random.uniform(0, 1)

@@ -15,8 +15,9 @@ COMPITO: produci la versione consolidata dell'elenco di regole.
   - generale: true SOLO se riguarda costrutti presenti in quasi ogni pagina (inviata sempre); altrimenti false.
     Tieni poche regole generali: sono quelle che costano token in ogni chiamata.
 
-L'IA usa un template con questi comandi già definiti, che le regole NON devono contraddire né sostituire:
-ket(x), bra(x), braket(x, y), rosso[...], blu[...], verde[...] (colori), risultato[...], definizione[...],
-nota[...] (note a margine), fonte[...], figura("file"); le graffe annotate si scrivono `underbrace(espressione, annotazione)`.
+Il codice è il contenuto di blocchi di testo e formule: l'impaginazione la fa il programma, quindi le regole NON devono
+mai suggerire comandi di layout (grid, box, align, stack, v...). Comandi già definiti, da non contraddire:
+ket(x), bra(x), braket(x, y), valutato(espressione, condizione); colori #rosso[...] #blu[...] #verde[...] nel testo e
+rosso(...) blu(...) verde(...) nelle formule; le graffe annotate si scrivono `underbrace(espressione, annotazione)`.
 
 Restituisci in `regole` l'elenco finale completo. Niente markdown.

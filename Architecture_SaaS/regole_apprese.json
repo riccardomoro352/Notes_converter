@@ -13,19 +13,6 @@
         "creata": "2026-11-27T00:00:00"
     },
     {
-        "testo": "All'interno dei blocchi matematici ($ ... $), tutte le funzioni non matematiche di testo, layout o disegno (`text`, `rect`, `grid`, `circle`, `box`, `ellipse`), anche quando passate come argomenti a parametri di funzioni matematiche (es. `attach(Delta, b: #text(fill: teal)[...])`), devono SEMPRE essere precedute dal cancelletto `#` (es. `#text(fill: red)[...]`, `#circle(radius: 1em)[$n$]`).",
-        "parole_chiave": [
-            "text(",
-            "rect(",
-            "grid(",
-            "circle(",
-            "box(",
-            "unclosed delimiter"
-        ],
-        "generale": true,
-        "creata": "2026-11-27T00:00:00"
-    },
-    {
         "testo": "Per i vettori usa la sintassi nativa `arrow(variabile)`, ad esempio `arrow(p)`.",
         "parole_chiave": [
             "\\vec",
@@ -57,31 +44,12 @@
         "creata": "2026-11-27T00:00:00"
     },
     {
-        "testo": "Per colorare il testo usa i comandi del template `#rosso[...]`, `#blu[...]`, `#verde[...]` (dentro una formula `#rosso[$...$]`); se serve un altro colore usa `#text(fill: colore)[...]`. Non passare spessori o somme al parametro fill (vietata la sintassi `fill: red + 1pt`).",
+        "testo": "Per colorare usa `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo e `rosso(...)`, `blu(...)`, `verde(...)` nelle formule: nessun altro comando o colore.",
         "parole_chiave": [
             "fill:",
             "#text(fill",
             "\\color",
             "\\textcolor"
-        ],
-        "generale": false,
-        "creata": "2026-11-27T00:00:00"
-    },
-    {
-        "testo": "Se una frase o testo su più righe è racchiuso tra grandi parentesi tonde, non usare `mat(...)`: usa parentesi matematiche contenenti testo puro, ad esempio `$ ( #text[prima riga \\ seconda riga] ) $`.",
-        "parole_chiave": [
-            "mat(",
-            "\\begin{pmatrix}",
-            "\\left("
-        ],
-        "generale": false,
-        "creata": "2026-11-27T00:00:00"
-    },
-    {
-        "testo": "Per note a margine affiancate a una formula usa `#grid(columns: (1fr, 14em), gutter: 1em, [formula], nota[testo])`. Assicurati di bilanciare le quadre `[...]` per ogni cella e di chiudere sempre la tonda finale della funzione.",
-        "parole_chiave": [
-            "grid(",
-            "nota["
         ],
         "generale": false,
         "creata": "2026-11-27T00:00:00"
@@ -93,25 +61,6 @@
             "\\begin{cases}",
             "delim",
             "\\left\\{"
-        ],
-        "generale": false,
-        "creata": "2026-11-27T00:00:00"
-    },
-    {
-        "testo": "La funzione `line()` non accetta `stroke: none`: per creare spaziature vuote usa `#v(...)` o `#h(...)`. Per percorsi a più vertici non usare `path(...)` né array di punti a `curve(...)`, ma usa `curve(curve.move((x, y)), curve.line((x, y)), ...)`; per segmenti singoli usa `line(start: (...), end: (...))`.",
-        "parole_chiave": [
-            "line(",
-            "curve(",
-            "path(",
-            "stroke: none"
-        ],
-        "generale": false,
-        "creata": "2026-11-27T00:00:00"
-    },
-    {
-        "testo": "La funzione `stack()` non accetta il parametro `align:`; usa `#grid(align: ...)` oppure applica `#align(...)` ai singoli blocchi.",
-        "parole_chiave": [
-            "stack("
         ],
         "generale": false,
         "creata": "2026-11-27T00:00:00"

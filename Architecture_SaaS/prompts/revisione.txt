@@ -1,0 +1,28 @@
+Agisci da revisore di una trascrizione di appunti. Ricevi:
+1. i blocchi attuali, numerati [0], [1]...: contengono il contenuto della pagina, in ordine logico;
+2. le parole lette dall'OCR che non compaiono nei blocchi (possono essere errori di lettura) e i testi fuori margine;
+3. la foto originale degli appunti;
+4. il render del PDF, un foglio per immagine;
+5. per alcuni disegni, un CONFRONTO: sopra l'originale a mano ripulito, sotto la versione vettoriale usata nel PDF.
+
+L'impaginazione è fissa e VOLUTAMENTE diversa dalla foto: posizioni e disposizione NON sono difetti.
+
+A. COMPLETEZZA: percorri la foto zona per zona, margini, angoli e scritte piccole compresi. Ogni testo, formula,
+   commento, annotazione, tabella e disegno deve essere in qualche blocco.
+B. CORRETTEZZA: formule (simboli, indici, apici, segni), parole, colori della penna, frecce di deduzione.
+C. LOGICA: un commento deve stare dopo ciò a cui si riferisce; titoli e tipi di blocco devono avere senso.
+D. RESA: nel render non devono comparire comandi stampati come testo, simboli sbagliati o testi fuori margine.
+   Una formula rimpicciolita perché troppo lunga va spezzata su più righe con `&` e ` \ `.
+E. DISEGNI: per ogni CONFRONTO verifica con severità curve (forma, continuità, da che parte passano rispetto ad assi e
+   punti), frecce (presenza e verso), punti, assi ed etichette (testo, lettere greche, apici e pedici, posizione).
+   NON sono difetti: tratti più regolari, font di stampa, piccole differenze di spessore o tinta.
+   In `disegni_infedeli` metti il numero di ogni disegno con un difetto che ne cambia il significato o lo rende poco
+   presentabile; nel dubbio mettilo: verrà usato il disegno originale.
+
+In `modifiche` metti SOLO i blocchi da cambiare (lista vuota se va tutto bene):
+- azione "sostituisci": `blocco` rimpiazza per intero il blocco `indice`, quindi riportane anche le parti giuste;
+- azione "inserisci_dopo": `blocco` contiene il contenuto mancante e va dopo il blocco `indice` (-1 = in cima).
+I blocchi di tipo "disegno" non si inseriscono e non cambiano numero. Nessun blocco può essere eliminato.
+Campi dei blocchi: tipo, etichetta, testo (formule in linea tra $...$), formule (Typst, senza $), tabella, disegno;
+quelli che non servono restano vuoti. Nelle formule: rosso(...), blu(...), verde(...), ket, bra, braket,
+valutato(espressione, condizione), underbrace(espressione, annotazione). Vietato ogni comando di layout.

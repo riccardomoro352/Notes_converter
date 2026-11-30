@@ -41,6 +41,30 @@ def _soglia_otsu(valori):
     return float(centri[np.nanargmax(varianza)])
 
 
+def _nel_disegno(oggetti, validi, riquadro, dimensioni):
+    """Quali segni fanno parte del disegno: quelli che il riquadro tocca e, sulla stessa riga, quelli
+    accanto (un riquadro un po' stretto non deve mangiarsi la prima lettera di un'etichetta)."""
+    x0, y0, x1, y1 = riquadro
+    r = np.array([(s[1].start, s[0].start, s[1].stop, s[0].stop) for s in oggetti], dtype=float)
+    cx, cy = (r[:, 0] + r[:, 2]) / 2, (r[:, 1] + r[:, 3]) / 2
+    dentro = (cx >= x0) & (cx <= x1) & (cy >= y0) & (cy <= y1)
+    # Un segno a cavallo del bordo sinistro o destro è un'etichetta; sopra e sotto è la riga di testo vicina.
+    dentro |= (r[:, 0] < x1) & (r[:, 2] > x0) & (cy >= y0) & (cy <= y1)
+    massimo = 0.04 * max(dimensioni)
+    while True:
+        nuovi = dentro.copy()
+        for i in np.nonzero(~dentro & validi & (cy >= y0) & (cy <= y1))[0]:
+            vicini = dentro & validi
+            stessa_riga = (np.minimum(r[:, 3], r[i, 3]) - np.maximum(r[:, 1], r[i, 1])) > 0
+            distanza = np.maximum(r[:, 0] - r[i, 2], r[i, 0] - r[:, 2])
+            # Vicino a un segno piccolo (una lettera): accanto a un asse ci può essere testo estraneo.
+            lettera = (r[:, 2] - r[:, 0] < 0.15 * max(dimensioni)) & (r[:, 3] - r[:, 1] < 0.15 * max(dimensioni))
+            nuovi[i] = (vicini & stessa_riga & lettera & (distanza < massimo)).any()
+        if (nuovi == dentro).all():
+            return dentro
+        dentro = nuovi
+
+
 def pulisci_ritaglio(img, riquadro=None):
     """Toglie carta e quadretti: restituisce un RGBA con i soli tratti di penna.
 
@@ -73,11 +97,7 @@ def pulisci_ritaglio(img, riquadro=None):
     aree = ndimage.sum_labels(np.ones_like(scuro), etichette, range(1, n + 1))
     tieni = (massimi > soglia * 1.25) & (aree > 4 * scala)
     if riquadro:
-        x0, y0, x1, y1 = (v * scala for v in riquadro)
-        for i, (sy, sx) in enumerate(ndimage.find_objects(etichette)):
-            cx, cy = (sx.start + sx.stop) / 2, (sy.start + sy.stop) / 2
-            if not (x0 <= cx <= x1 and y0 <= cy <= y1):
-                tieni[i] = False
+        tieni &= _nel_disegno(ndimage.find_objects(etichette), tieni, [v * scala for v in riquadro], img.size)
     maschera = np.concatenate([[False], tieni])[etichette]
     if not maschera.any():
         raise ValueError("nessun tratto riconoscibile nel ritaglio")

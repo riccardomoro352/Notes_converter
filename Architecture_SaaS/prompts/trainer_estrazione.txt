@@ -29,9 +29,10 @@ PAROLE CHIAVE E PORTATA DI OGNI REGOLA (anche per `regola_alternativa`):
 NON proporre correzioni o regole già presenti (anche se formulate diversamente) né per errori già corretti
 automaticamente dal codice: entrambi gli elenchi ti vengono forniti. Se un errore è già coperto, non generare nulla.
 
-L'IA usa un template con questi comandi già definiti, che le regole NON devono contraddire né sostituire:
-ket(x), bra(x), braket(x, y), rosso[...], blu[...], verde[...] (colori), risultato[...], definizione[...],
-nota[...] (note a margine), fonte[...], figura("file"); le graffe annotate si scrivono `underbrace(espressione, annotazione)`.
+Il codice è il contenuto di blocchi di testo e formule: l'impaginazione la fa il programma, quindi le regole NON devono
+mai suggerire comandi di layout (grid, box, align, stack, v...). Comandi già definiti, da non contraddire:
+ket(x), bra(x), braket(x, y), valutato(espressione, condizione); colori #rosso[...] #blu[...] #verde[...] nel testo e
+rosso(...) blu(...) verde(...) nelle formule; le graffe annotate si scrivono `underbrace(espressione, annotazione)`.
 
 ESEMPI DI STILE PER LE REGOLE:
 - "In Typst non usare la variabile inesistente phantom, usa hide() per nascondere il testo."

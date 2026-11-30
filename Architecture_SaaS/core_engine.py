@@ -1,17 +1,23 @@
 """Motore di digitalizzazione appunti: testo, formule e disegni -> Typst -> PDF.
 
+Principio: si riproduce TUTTO il contenuto degli appunti, non la sua disposizione. Gemini capisce il
+contenuto e lo ordina in blocchi logici (documento.py); l'impaginazione è fissa e la decide solo il
+template (typst_utils.py). Gemini non scrive mai codice di layout.
+
 Pipeline per ogni pagina (le pagine girano in parallelo):
   1. Mathpix: testo e formule (in cache su disco: la stessa pagina non si ripaga)
-  2. Gemini "layout": riquadri dei disegni + corpo Typst, in una sola chiamata
+  2. Gemini "contenuto": blocchi logici + riquadri dei disegni, in una sola chiamata
   3. Gemini "svg": tutti i disegni della pagina in una sola chiamata, solo se ce ne sono.
      Gli SVG che non superano il confronto geometrico locale cedono il posto all'originale ripulito
-  4. compilazione; Gemini "riparazione" solo se correzioni e cache locali non bastano
-  5. Gemini "revisione": contenuti, impaginazione e disegni, in una sola chiamata
-Quindi 2 chiamate Gemini per pagina, 3 se ci sono disegni, più le eventuali riparazioni.
+  4. compilazione. Se fallisce si trovano in locale i blocchi guasti e Gemini "riparazione" li riceve tutti
+     insieme; un blocco irrecuperabile viene stampato com'è, segnalato: la pagina non si perde mai
+  5. Gemini "revisione": completezza e correttezza dei contenuti e dei disegni, in una sola chiamata
+Quindi 2 chiamate Gemini per pagina, 3 se ci sono disegni, più al massimo MAX_GIRI_RIPARAZIONE.
 Infine le pagine vengono unite in documento_finale.typ e compilate, e il costo viene riepilogato.
 
 Moduli collegati:
   comune.py              configurazione, client Gemini con retry/backoff, logging
+  documento.py           i blocchi logici e la loro traduzione in Typst
   costi.py               registro dei costi della run e storico
   correzioni_typst.py    correzioni deterministiche del codice Typst
   memoria_*.py           regole apprese e riparazioni note
@@ -30,6 +36,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 import pymupdf
 import requests
@@ -38,17 +45,17 @@ from pydantic import BaseModel
 
 from comune import (
     BASE_DIR, CARTELLA_OUTPUT, CODICI_RITENTABILI, FILE_LOG, TENTATIVI_API,
-    attesa_backoff, carica_prompt, chiedi_gemini, configura_log, estrai_blocco_codice, log,
+    attesa_backoff, carica_prompt, chiedi_gemini, configura_log, log,
 )
-from correzioni_typst import normalizza_corpo
 from costi import nel_contesto, nuova_run, registro
 from disegni import (
     confronto_geometrico, estrai_svg, pulisci_ritaglio, renderizza_svg, su_bianco, verifica_viewbox,
 )
+from documento import Blocco, normalizza_blocco, parole_mancanti, rendi_blocco
 from memoria_regole import MemoriaRegole, carica_regole
 from memoria_riparazioni import MemoriaRiparazioni
 from trainer_memoria import conta_log_da_processare, consolida_regole, estrai_regole
-from typst_utils import INTESTAZIONE, MARCATORE_CORPO, compila, messaggio_errore, riga_errore
+from typst_utils import INTESTAZIONE, MARCATORE_CORPO, compila, messaggio_errore
 
 # ==========================================
 # CONFIGURAZIONE
@@ -68,6 +75,7 @@ USA_SVG = True                 # False = sempre i disegni originali ripuliti (un
 DPI_PDF = 200                  # rasterizzazione dei PDF in input
 DPI_CONTROLLO = 150            # render usato nel controllo visivo
 MAX_RENDER_CONTROLLO = 3       # fogli renderizzati inviati al controllo visivo
+MARGINE_X_PT = 2.2 / 2.54 * 72  # margine laterale del template, in punti
 MARGINE_RITAGLIO = 0.03        # attorno al riquadro di Gemini (frazione del lato lungo della pagina)
 
 MAX_PAGINE_PARALLELE = 3       # occhio ai rate limit dell'account Gemini
@@ -77,32 +85,31 @@ AUTO_TRAINER = True
 SOGLIA_TRAINER = 15            # errori nuovi nel log che fanno partire il trainer (= 1 chiamata)
 SOGLIA_CONSOLIDA = 25          # regole oltre le quali, dopo il trainer, vengono consolidate
 
-MAX_RIPARAZIONI_PAGINA = 5
-MAX_STESSO_ERRORE = 3          # chiamate spese sullo stesso errore prima di arrendersi
+MAX_GIRI_RIPARAZIONE = 2       # chiamate di riparazione per pagina, ognuna su tutti i blocchi guasti
 
 _lock_log = threading.Lock()
 
 # ==========================================
 # PROMPT (istruzioni statiche -> system_instruction, così il prefisso è cacheable)
 # ==========================================
-PROMPT_LAYOUT = carica_prompt("layout")
+PROMPT_CONTENUTO = carica_prompt("contenuto")
 PROMPT_SVG = carica_prompt("svg")
 PROMPT_RIPARAZIONE = carica_prompt("riparazione")
-PROMPT_VISIVO = carica_prompt("visivo")
+PROMPT_REVISIONE = carica_prompt("revisione")
 
 
 # ==========================================
 # SCHEMI DI OUTPUT STRUTTURATO (Gemini)
 # ==========================================
 class Disegno(BaseModel):
-    numero: int        # N del segnaposto "disegno_N" usato nel corpo
+    numero: int        # lo stesso del campo `disegno` del blocco
     box_2d: list[int]  # [ymin, xmin, ymax, xmax] normalizzati 0-1000
 
 
-class LayoutPagina(BaseModel):
+class ContenutoPagina(BaseModel):
     numero_pagina_originale: str  # es. "42", vuoto se assente
     disegni: list[Disegno]
-    corpo_typst: str
+    blocchi: list[Blocco]
 
 
 class SvgDisegno(BaseModel):
@@ -114,13 +121,19 @@ class SvgPagina(BaseModel):
     disegni: list[SvgDisegno]
 
 
-class Modifica(BaseModel):
-    trova: str        # testo esatto, presente una sola volta nel corpo
-    sostituisci: str
+class BloccoRiparato(BaseModel):
+    indice: int
+    blocco: Blocco
 
 
 class Riparazione(BaseModel):
-    modifiche: list[Modifica]
+    blocchi: list[BloccoRiparato]
+
+
+class Modifica(BaseModel):
+    azione: Literal["sostituisci", "inserisci_dopo"]
+    indice: int        # blocco a cui si applica; -1 con inserisci_dopo = in cima alla pagina
+    blocco: Blocco
 
 
 class Revisione(BaseModel):
@@ -137,33 +150,9 @@ def apri_immagine(percorso):
         return im.copy()
 
 
-_RX_SEGNAPOSTO = re.compile(r'"disegno_(\d+)(?:\.\w+)?"')
-
-
-def segnaposto(corpo):
-    """Numeri dei disegni citati nel corpo, in ordine e con le ripetizioni."""
-    return [int(n) for n in _RX_SEGNAPOSTO.findall(corpo)]
-
-
-def applica_modifica(corpo, modifica):
-    """Applica una modifica; None se è ambigua, non trovata, o se perde o duplica un disegno."""
-    if not modifica.trova.strip() or corpo.count(modifica.trova) != 1:
-        return None
-    nuovo = corpo.replace(modifica.trova, modifica.sostituisci)
-    return nuovo if sorted(segnaposto(nuovo)) == sorted(segnaposto(corpo)) else None
-
-
-def zona_modificata(prima, dopo, contesto=2):
-    """Le righe cambiate tra due versioni, con un po' di contesto: (prima, dopo)."""
-    a, b = prima.split("\n"), dopo.split("\n")
-    i = 0
-    while i < min(len(a), len(b)) and a[i] == b[i]:
-        i += 1
-    j = 0
-    while j < min(len(a), len(b)) - i and a[-1 - j] == b[-1 - j]:
-        j += 1
-    i, j = max(0, i - contesto), max(0, j - contesto)
-    return "\n".join(a[i:len(a) - j]), "\n".join(b[i:len(b) - j])
+def elenca_blocchi(blocchi):
+    """I blocchi numerati, in JSON, per i prompt di riparazione e revisione."""
+    return "\n".join(f"[{i}] {b.model_dump_json(exclude_defaults=True)}" for i, b in blocchi)
 
 
 # ==========================================
@@ -197,10 +186,12 @@ class Pagina:
     cartella: object   # Path della cartella del job
     memoria: MemoriaRegole            # regole apprese (lette una volta per documento)
     riparazioni: MemoriaRiparazioni   # riparazioni passate: cache ed esempi
-    grafici: dict = field(default_factory=dict)    # N -> file da inserire al posto di "disegno_N"
+    grafici: dict = field(default_factory=dict)    # N -> file da inserire per il disegno N
     ripuliti: dict = field(default_factory=dict)   # N -> disegno originale ripulito
     confronti: dict = field(default_factory=dict)  # N -> immagine originale/SVG, per la revisione
-    corpo: str = ""
+    blocchi: list = field(default_factory=list)
+    grezzi: list = field(default_factory=list)     # blocchi irrecuperabili, stampati senza interpretarli
+    testo_mathpix: str = ""
     numero_originale: str = ""  # numero di pagina scritto sugli appunti
 
     @property
@@ -221,13 +212,14 @@ class Pagina:
     def prefisso(self):
         return INTESTAZIONE + self.parametri() + MARCATORE_CORPO
 
-    def sorgente(self):
-        return self.prefisso() + self.corpo_risolto() + "\n"
+    def rendi(self, blocco):
+        return rendi_blocco(blocco, self.grafici, grezzo=any(blocco is g for g in self.grezzi))
 
-    def corpo_risolto(self):
-        """Il corpo con i file veri al posto dei segnaposto "disegno_N"."""
-        return _RX_SEGNAPOSTO.sub(lambda m: f'"{self.grafici[int(m.group(1))].name}"'
-                                  if int(m.group(1)) in self.grafici else m.group(0), self.corpo)
+    def corpo(self):
+        return "\n\n".join(self.rendi(b) for b in self.blocchi)
+
+    def sorgente(self, corpo=None):
+        return self.prefisso() + (self.corpo() if corpo is None else corpo) + "\n"
 
 
 # ==========================================
@@ -304,21 +296,23 @@ def estrai_testo_mathpix(percorso_png, tag):
 
 
 # ==========================================
-# FASE 2: LAYOUT TYPST + RIQUADRI DEI DISEGNI
+# FASE 2: COMPRENSIONE DEL CONTENUTO
 # ==========================================
-def genera_layout(pagina, img, testo_mathpix):
-    if testo_mathpix:
-        richiesta = f"TESTO GREZZO DA CORREGGERE (Mathpix):\n{testo_mathpix}"
+def estrai_contenuto(pagina, img):
+    if pagina.testo_mathpix:
+        richiesta = f"TESTO GREZZO (Mathpix):\n{pagina.testo_mathpix}"
     else:
-        richiesta = "Testo Mathpix non disponibile: trascrivi tu testo e formule direttamente dalla foto."
+        richiesta = "Testo Mathpix non disponibile: leggi tu testo e formule direttamente dalla foto."
 
     risultato = chiedi_gemini(
-        "layout", [pagina.memoria.blocco_pertinenti(testo_mathpix) + richiesta, img],
-        PROMPT_LAYOUT + pagina.memoria.blocco_sistema(), LayoutPagina,
+        "contenuto", [pagina.memoria.blocco_pertinenti(pagina.testo_mathpix) + richiesta, img],
+        PROMPT_CONTENUTO + pagina.memoria.blocco_sistema(), ContenutoPagina,
     )
     pagina.numero_originale = re.sub(r"[^\w-]", "", risultato.numero_pagina_originale)[:10]
-    pagina.corpo = normalizza_corpo(estrai_blocco_codice(risultato.corpo_typst))
-    log.info(f"   {pagina.tag} ✅ Layout OK: {len(pagina.corpo)} caratteri, {len(risultato.disegni)} disegni"
+    pagina.blocchi = [b for b in map(normalizza_blocco, risultato.blocchi) if not b.vuoto()]
+    if not pagina.blocchi:
+        raise ValueError("nessun contenuto riconosciuto nella pagina")
+    log.info(f"   {pagina.tag} ✅ Contenuto OK: {len(pagina.blocchi)} blocchi, {len(risultato.disegni)} disegni"
              f"{f', pagina originale {pagina.numero_originale}' if pagina.numero_originale else ''}.")
     return risultato.disegni
 
@@ -357,17 +351,23 @@ def ritaglia_disegni(img, disegni, pagina):
     return grezzi
 
 
-def allinea_segnaposto(pagina):
-    """Ogni segnaposto deve avere un file e ogni disegno un segnaposto: si sistema in locale, senza AI."""
-    citati = segnaposto(pagina.corpo)
-    for n in set(citati) - set(pagina.grafici):
-        vuoto = pagina.cartella / "vuoto.png"
-        Image.new("RGBA", (10, 1), (0, 0, 0, 0)).save(vuoto)
-        pagina.grafici[n] = pagina.ripuliti[n] = vuoto
-        log.warning(f"   {pagina.tag} ⚠️ disegno_{n}: riquadro mancante o non valido, il disegno NON è nel PDF.")
-    for n in sorted(set(pagina.grafici) - set(citati)):
-        pagina.corpo += f'\n\n#figura("disegno_{n}")'
-        log.warning(f"   {pagina.tag} ⚠️ disegno_{n} non collocato nel testo: aggiunto in fondo alla pagina.")
+def collega_disegni(pagina):
+    """Ogni disegno ritagliato deve avere il suo blocco, una volta sola: si sistema in locale, senza AI."""
+    visti = set()
+    for b in list(pagina.blocchi):
+        if b.tipo != "disegno":
+            b.disegno = 0
+        elif b.disegno in visti:  # ripetuto: resta solo l'eventuale didascalia
+            b.tipo, b.disegno = "paragrafo", 0
+        else:
+            visti.add(b.disegno)
+            if b.disegno not in pagina.grafici:
+                log.warning(f"   {pagina.tag} ⚠️ disegno {b.disegno}: riquadro mancante o non valido, "
+                            f"nel PDF c'è un avviso al suo posto.")
+    pagina.blocchi = [b for b in pagina.blocchi if not b.vuoto() or b.tipo == "disegno"]
+    for n in sorted(set(pagina.grafici) - visti):
+        pagina.blocchi.append(Blocco(tipo="disegno", etichetta="", testo="", formule=[], tabella=[], disegno=n))
+        log.warning(f"   {pagina.tag} ⚠️ disegno {n} non collocato nel discorso: aggiunto in fondo alla pagina.")
 
 
 def vettorializza(pagina, grezzi):
@@ -395,7 +395,7 @@ def vettorializza(pagina, grezzi):
         except Exception as e:
             fedele, difetti = False, [str(e)]
         if not fedele:
-            log.info(f"   {pagina.tag} 🖼️ disegno_{n}: SVG non fedele ({difetti[0]}), uso l'originale ripulito.")
+            log.info(f"   {pagina.tag} 🖼️ disegno {n}: SVG non fedele ({difetti[0]}), uso l'originale ripulito.")
             continue
         percorso = pagina.cartella / f"disegno_p{pagina.num}_{n}.svg"
         percorso.write_text(svg, encoding="utf-8")
@@ -404,7 +404,7 @@ def vettorializza(pagina, grezzi):
         confronto.paste(rif, (0, 0))
         confronto.paste(render, (0, rif.height + 20))
         pagina.confronti[n] = confronto
-        log.info(f"   {pagina.tag} ✏️ disegno_{n}: SVG geometricamente fedele, in attesa di revisione.")
+        log.info(f"   {pagina.tag} ✏️ disegno {n}: SVG geometricamente fedele, in attesa di revisione.")
 
 
 def usa_ripulito(pagina, n):
@@ -420,87 +420,138 @@ def compila_pagina(pagina):
     return compila(pagina.cartella, f"{pagina.nome}.typ")
 
 
-def sostituisci_svg_rotto(pagina, errore):
-    """Se Typst non riesce a leggere un SVG, ripiega sul disegno ripulito senza chiamare l'AI."""
-    for n, file in pagina.grafici.items():
-        if file.suffix == ".svg" and file.name in errore and "svg" in messaggio_errore(errore).lower():
-            usa_ripulito(pagina, n)
+def errore_blocco(pagina, blocco):
+    """Compila un blocco da solo: '' se funziona, altrimenti l'errore di Typst."""
+    nome = f"prova_{pagina.num}.typ"
+    (pagina.cartella / nome).write_text(pagina.sorgente(pagina.rendi(blocco)), encoding="utf-8")
+    ok, output = compila(pagina.cartella, nome)
+    return "" if ok else output
+
+
+def sostituibile(vecchio, nuovo):
+    """Una modifica non può spostare disegni né far sparire contenuto."""
+    if (vecchio.tipo == "disegno" or nuovo.tipo == "disegno") and (vecchio.tipo, vecchio.disegno) != (nuovo.tipo, nuovo.disegno):
+        return False
+    return len(nuovo.contenuto()) >= 0.6 * len(vecchio.contenuto())
+
+
+def ripara_in_locale(pagina, i, errore):
+    """Rimedi gratuiti per un blocco guasto. True se ora compila."""
+    b = pagina.blocchi[i]
+    file = pagina.grafici.get(b.disegno)
+    if b.tipo == "disegno" and file and file.suffix == ".svg":
+        usa_ripulito(pagina, b.disegno)
+        if not errore_blocco(pagina, b):
             log.info(f"   {pagina.tag} 🔁 {file.name} illeggibile da Typst, uso il disegno ripulito.")
             return True
+    prova = lambda campo: pagina.riparazioni.prova_cache(campo, errore) or campo
+    nuovo = b.model_copy(update={"testo": prova(b.testo), "etichetta": prova(b.etichetta),
+                                 "formule": [prova(f) for f in b.formule],
+                                 "tabella": [[prova(c) for c in r] for r in b.tabella]})
+    if nuovo != b and not errore_blocco(pagina, nuovo):
+        pagina.blocchi[i] = nuovo
+        log.info(f"   {pagina.tag} ♻️ Errore già visto, riapplico la riparazione nota (0 token).")
+        return True
     return False
 
 
-def ripara_pagina(pagina, errore):
-    """Chiede a Gemini le sole modifiche da fare: questo errore e gli altri che riconosce nel corpo."""
-    sorgente_rotto, prima = pagina.sorgente(), pagina.corpo
-    richiesta = (pagina.memoria.blocco_pertinenti(errore, prima)
-                 + pagina.riparazioni.esempi_simili(errore)
-                 + f"ERRORE:\n{errore}\n\nCORPO:\n{prima}")
+def ripara_blocchi(pagina, guasti):
+    """Una chiamata per tutti i blocchi guasti {indice: errore}. Restituisce quelli ancora guasti."""
+    casi = [(i, pagina.blocchi[i]) for i in guasti]
+    errori = "\n".join(guasti.values())
+    contenuti = "\n".join(b.contenuto() for _, b in casi)
+    richiesta = (pagina.memoria.blocco_pertinenti(errori, contenuti)
+                 + "".join(dict.fromkeys(pagina.riparazioni.esempi_simili(e) for e in guasti.values()))
+                 + "\n\n".join(f"{elenca_blocchi([caso])}\nERRORE: {riassunto_errore(guasti[caso[0]])}" for caso in casi))
     risposta = chiedi_gemini("riparazione", [richiesta],
                              PROMPT_RIPARAZIONE + pagina.memoria.blocco_sistema(), Riparazione)
-    corpo = prima
-    for modifica in risposta.modifiche:
-        corpo = applica_modifica(corpo, modifica) or corpo
-    corpo = normalizza_corpo(corpo)
-    if corpo == prima:
-        log.warning(f"   {pagina.tag} ⚠️ Nessuna delle modifiche proposte è applicabile.")
-        return
-    pagina.corpo = corpo
-    rotto, riparato = zona_modificata(prima, corpo)
-    salva_log_errore(errore, rotto, riparato, sorgente_rotto)
-    pagina.riparazioni.registra(errore, rotto, riparato)  # riusabile subito dalle altre pagine
+    restano = dict(guasti)
+    for r in risposta.blocchi:
+        if r.indice not in restano:
+            continue
+        vecchio, nuovo = pagina.blocchi[r.indice], normalizza_blocco(r.blocco)
+        if not sostituibile(vecchio, nuovo):
+            continue
+        errore = errore_blocco(pagina, nuovo)
+        if not errore:
+            salva_log_errore(guasti[r.indice], vecchio.contenuto(), nuovo.contenuto(),
+                             pagina.sorgente(pagina.rendi(vecchio)))
+            pagina.riparazioni.registra(guasti[r.indice], vecchio.contenuto(), nuovo.contenuto())
+            pagina.blocchi[r.indice] = nuovo
+            del restano[r.indice]
+        else:
+            pagina.blocchi[r.indice], restano[r.indice] = nuovo, errore  # il giro dopo riparte da qui
+    return restano
+
+
+def riassunto_errore(output):
+    """Messaggio e suggerimenti di Typst, senza le righe del template che non aiutano a capire."""
+    righe = [r.strip() for r in output.splitlines()]
+    return " ".join(r for r in righe if r.startswith("error:") or "hint:" in r)
 
 
 def rendi_compilabile(pagina):
-    """Compila la pagina riparandola finché serve: prima i rimedi gratuiti, poi Gemini."""
-    riparazioni, tentativi_per_errore = 0, {}
-    cache_tentate = set()  # riparazioni note già provate su questa pagina (evita cicli)
+    """Porta la pagina a compilare, sempre: nel caso peggiore un blocco viene stampato senza interpretarlo."""
+    if compila_pagina(pagina)[0]:
+        return True
+    guasti = {}
+    for i, b in enumerate(pagina.blocchi):
+        errore = errore_blocco(pagina, b)
+        if errore and not ripara_in_locale(pagina, i, errore):
+            guasti[i] = errore
+    originali = {i: pagina.blocchi[i] for i in guasti}
+    for giro in range(MAX_GIRI_RIPARAZIONE if USA_SELF_HEALING else 0):
+        if not guasti:
+            break
+        log.info(f"   {pagina.tag} 🛠️ {len(guasti)} blocchi da riparare (giro {giro + 1}/{MAX_GIRI_RIPARAZIONE}): "
+                 + "; ".join(sorted({messaggio_errore(e) for e in guasti.values()})))
+        try:
+            guasti = ripara_blocchi(pagina, guasti)
+        except Exception as e:
+            log.error(f"   {pagina.tag} ❌ Riparazione fallita: {e}")
+            break
+    for i in guasti:
+        pagina.blocchi[i] = originali[i]
+        pagina.grezzi.append(originali[i])
+        log.warning(f"   {pagina.tag} ⚠️ Blocco {i} non convertito: nel PDF è segnalato 'da rivedere a mano'.")
+    ok, output = compila_pagina(pagina)
+    if not ok:
+        log.error(f"\n   {pagina.tag} ❌ La pagina non compila:\n{'-' * 50}\n{output}\n{'-' * 50}")
+    return ok
 
-    while True:
-        ok, output = compila_pagina(pagina)
-        if ok:
-            return True
-        if sostituisci_svg_rotto(pagina, output):
-            continue
-        nuovo_corpo, chiave = pagina.riparazioni.prova_cache(pagina.corpo, output)
-        if nuovo_corpo is not None and chiave not in cache_tentate:
-            cache_tentate.add(chiave)
-            pagina.corpo = nuovo_corpo
-            log.info(f"   {pagina.tag} ♻️ Errore già visto, riapplico la riparazione nota (0 token): {chiave[0]}")
-            continue
 
-        errore = (messaggio_errore(output), riga_errore(output))
-        tentativi_per_errore[errore] = tentativi_per_errore.get(errore, 0) + 1
-        if USA_SELF_HEALING and riparazioni < MAX_RIPARAZIONI_PAGINA \
-                and tentativi_per_errore[errore] <= MAX_STESSO_ERRORE:
-            riparazioni += 1
-            log.info(f"   {pagina.tag} 🛠️ {errore[0]} -> riparazione {riparazioni}/{MAX_RIPARAZIONI_PAGINA}...")
-            try:
-                ripara_pagina(pagina, output)
-                continue
-            except Exception as e:
-                log.error(f"   {pagina.tag} ❌ Riparazione fallita: {e}")
-        motivo = "self-healing disattivato" if not USA_SELF_HEALING else "tentativi esauriti"
-        log.error(f"\n   {pagina.tag} ❌ Compilazione fallita ({motivo}). Errore per la risoluzione manuale:\n"
-                  f"{'-' * 50}\n{output}\n{'-' * 50}")
-        return False
+def fuori_margine(pdf):
+    """Testi che escono dai margini laterali (non dovrebbe succedere: il layout è fisso)."""
+    trovati = []
+    with pymupdf.open(pdf) as doc:
+        for foglio in doc:
+            for x0, _, x1, _, parola, *_ in foglio.get_text("words"):
+                if x0 < MARGINE_X_PT - 4 or x1 > foglio.rect.width - MARGINE_X_PT + 4:
+                    trovati.append(parola)
+    return trovati
 
 
 def rivedi_pagina(pagina, img):
-    """Una chiamata che controlla contenuti, impaginazione e SVG. Tutto il resto è locale."""
+    """Una chiamata che controlla completezza, correttezza e SVG. Tutto il resto è locale."""
     svg = sorted(pagina.confronti)
+    mancanti = parole_mancanti(pagina.testo_mathpix, pagina.blocchi)
     try:
+        pdf = pagina.cartella / f"{pagina.nome}.pdf"
         render = []
-        with pymupdf.open(pagina.cartella / f"{pagina.nome}.pdf") as doc:
+        with pymupdf.open(pdf) as doc:
             for foglio in list(doc)[:MAX_RENDER_CONTROLLO]:
                 pix = foglio.get_pixmap(dpi=DPI_CONTROLLO)
                 render.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
-        contenuti = [pagina.memoria.blocco_pertinenti(pagina.corpo) + f"CORPO ATTUALE:\n{pagina.corpo}",
+        fuori = fuori_margine(pdf)
+        blocchi = elenca_blocchi(enumerate(pagina.blocchi))
+        contenuti = [pagina.memoria.blocco_pertinenti(blocchi) + f"BLOCCHI ATTUALI:\n{blocchi}\n\n"
+                     f"PAROLE FORSE MANCANTI: {', '.join(mancanti) or 'nessuna'}\n"
+                     f"TESTI FUORI DAI MARGINI: {' '.join(fuori) or 'nessuno'}",
                      "FOTO ORIGINALE:", img, "RENDER DEL PDF:", *render]
         for n in svg:
-            contenuti += [f"CONFRONTO disegno_{n}:", pagina.confronti[n]]
+            contenuti += [f"CONFRONTO disegno {n}:", pagina.confronti[n]]
         revisione = chiedi_gemini("revisione", contenuti,
-                                  PROMPT_VISIVO + pagina.memoria.blocco_sistema(), Revisione)
+                                  PROMPT_REVISIONE + pagina.memoria.blocco_sistema(), Revisione)
     except Exception as e:
         log.warning(f"   {pagina.tag} ⚠️ Revisione fallita, tengo la versione attuale: {e}")
         revisione = Revisione(modifiche=[], disegni_infedeli=svg)  # SVG mai visti da nessuno: via
@@ -508,55 +559,63 @@ def rivedi_pagina(pagina, img):
     for n in svg:
         if n in revisione.disegni_infedeli:
             usa_ripulito(pagina, n)
-            log.info(f"   {pagina.tag} 🖼️ disegno_{n}: SVG non approvato, uso l'originale ripulito.")
+            log.info(f"   {pagina.tag} 🖼️ disegno {n}: SVG non approvato, uso l'originale ripulito.")
         else:
-            log.info(f"   {pagina.tag} ✅ disegno_{n}: SVG approvato.")
+            log.info(f"   {pagina.tag} ✅ disegno {n}: SVG approvato.")
     applica_revisione(pagina, revisione.modifiche)
+    restano = parole_mancanti(pagina.testo_mathpix, pagina.blocchi)
+    if restano:
+        log.warning(f"   {pagina.tag} 🔎 Parole lette da Mathpix e assenti dal PDF (possono essere errori di lettura): "
+                    + ", ".join(restano))
 
 
 def applica_revisione(pagina, modifiche):
-    """Applica le modifiche tutte insieme; se non compilano, una per una tenendo solo quelle valide."""
-    originale, tutte = pagina.corpo, pagina.corpo
-    for modifica in modifiche:
-        tutte = applica_modifica(tutte, modifica) or tutte
-    pagina.corpo = normalizza_corpo(tutte)
-    if pagina.corpo != originale and compila_pagina(pagina)[0]:
-        log.info(f"   {pagina.tag} 🛠️ Revisione applicata.")
-        return
-    cambiato, tenute = pagina.corpo != originale, 0
-    pagina.corpo = originale
-    if cambiato:
-        for modifica in modifiche:
-            valido = pagina.corpo
-            nuovo = applica_modifica(valido, modifica)
-            if nuovo is None:
-                continue
-            pagina.corpo = normalizza_corpo(nuovo)
-            if compila_pagina(pagina)[0]:
-                tenute += 1
-            else:
-                pagina.corpo = valido
-    compila_pagina(pagina)  # il PDF della pagina torna allineato al corpo (e ai disegni) scelti
-    log.info(f"   {pagina.tag} ✅ Revisione conclusa: {tenute}/{len(modifiche)} modifiche applicate.")
+    """Applica ogni modifica che compila e non fa perdere contenuto; le altre si scartano."""
+    prima, applicate = list(pagina.blocchi), 0
+    # Dall'ultimo blocco al primo, così gli indici restano validi; a parità di indice gli inserimenti
+    # (in ordine inverso, per ritrovarli in quello giusto) precedono la sostituzione.
+    for m in sorted(reversed(modifiche), key=lambda m: (-m.indice, m.azione == "sostituisci")):
+        nuovo = normalizza_blocco(m.blocco)
+        if m.azione == "inserisci_dopo":
+            valida = -1 <= m.indice < len(prima) and nuovo.tipo != "disegno" and not nuovo.vuoto()
+        else:
+            valida = 0 <= m.indice < len(prima) and sostituibile(prima[m.indice], nuovo)
+        if not valida or errore_blocco(pagina, nuovo):
+            continue
+        if m.azione == "inserisci_dopo":
+            pagina.blocchi.insert(m.indice + 1, nuovo)
+        else:
+            pagina.blocchi[m.indice] = nuovo
+        applicate += 1
+    if not compila_pagina(pagina)[0]:
+        pagina.blocchi = prima
+        applicate = 0
+        compila_pagina(pagina)
+    log.info(f"   {pagina.tag} ✅ Revisione conclusa: {applicate}/{len(modifiche)} modifiche applicate.")
 
 
 def elabora_pagina(pagina):
     log.info(f"➡️  {pagina.tag} Avvio...")
     try:
         img = apri_immagine(pagina.img)
-        testo = estrai_testo_mathpix(pagina.img, pagina.tag) if USA_MATHPIX else None
-        disegni = genera_layout(pagina, img, testo)
+        pagina.testo_mathpix = (estrai_testo_mathpix(pagina.img, pagina.tag) if USA_MATHPIX else None) or ""
+        disegni = estrai_contenuto(pagina, img)
         grezzi = ritaglia_disegni(img, disegni, pagina)
-        allinea_segnaposto(pagina)
+        collega_disegni(pagina)
         vettorializza(pagina, grezzi)
         if not rendi_compilabile(pagina):
             return False
         if USA_CONTROLLO_VISIVO:
             rivedi_pagina(pagina, img)
+        (pagina.cartella / f"{pagina.nome}.json").write_text(
+            json.dumps([b.model_dump() for b in pagina.blocchi], indent=1, ensure_ascii=False), encoding="utf-8")
         return True
     except Exception as e:
         log.exception(f"   {pagina.tag} ❌ Errore non gestito, pagina saltata: {e}")
         return False
+    finally:
+        for prova in pagina.cartella.glob(f"prova_{pagina.num}.*"):
+            prova.unlink(missing_ok=True)
 
 
 # ==========================================
@@ -569,7 +628,7 @@ def componi_documento(pagine):
         if i:
             parti.append("\n#pagebreak(weak: true)\n")
         parti.append(f"\n// ==========================\n// --- PAGINA {pagina.num} ---\n"
-                     f"// ==========================\n{pagina.parametri()}{pagina.corpo_risolto()}\n")
+                     f"// ==========================\n{pagina.parametri()}{pagina.corpo()}\n")
     return "".join(parti)
 
 

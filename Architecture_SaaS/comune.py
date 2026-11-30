@@ -3,7 +3,6 @@
 import logging
 import os
 import random
-import re
 import time
 from pathlib import Path
 
@@ -61,12 +60,6 @@ def carica_prompt(nome):
 def attesa_backoff(tentativo):
     """Attesa esponenziale con jitter, così le richieste parallele non riprovano tutte insieme."""
     return ATTESA_BASE_S * 2 ** tentativo + random.uniform(0, 1)
-
-
-def estrai_blocco_codice(testo):
-    """Toglie l'eventuale recinto ```lang ... ``` attorno al codice."""
-    m = re.search(r"```[\w-]*\n?(.*?)```", testo, re.DOTALL)
-    return (m.group(1) if m else testo).strip()
 
 
 class RispostaNonValida(Exception):

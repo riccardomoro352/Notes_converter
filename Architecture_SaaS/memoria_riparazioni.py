@@ -2,7 +2,7 @@
 
 Da ogni riparazione registrata si ricavano i blocchi di righe cambiati (prima -> dopo).
 Servono a due cose:
-  1. cache: se ricompare lo stesso errore sulla stessa riga, si riapplica la riparazione
+  1. cache: se ricompare lo stesso errore sullo stesso testo, si riapplica la riparazione
      nota e si ricompila, senza chiamare Gemini (zero token);
   2. esempi: quando Gemini serve, riceve 1-2 riparazioni passate dello stesso tipo
      di errore (solo le righe cambiate), che guidano la correzione meglio di una regola astratta.
@@ -91,24 +91,17 @@ class MemoriaRiparazioni:
         with self._lock:
             return list(reversed(self.riparazioni))  # più recenti prima
 
-    def prova_cache(self, corpo, errore):
-        """Riapplica una riparazione nota per lo stesso errore sulla stessa riga.
-
-        Restituisce (nuovo_corpo, chiave) oppure (None, None) se non c'è una riparazione applicabile.
-        """
-        messaggio, riga = messaggio_errore(errore), riga_errore(errore)
-        if not messaggio or not riga or not riga.strip():
-            return None, None
+    def prova_cache(self, campo, errore):
+        """Riapplica a un campo di testo una riparazione nota dello stesso errore (None se non ce ne sono)."""
+        messaggio = messaggio_errore(errore)
         for riparazione in self._elenco():
             if riparazione.messaggio != messaggio:
                 continue
             for righe_prima, righe_dopo in riparazione.blocchi:
-                if not any(r.strip() == riga.strip() for r in righe_prima):
-                    continue
                 blocco = "\n".join(righe_prima)
-                if blocco.strip() and blocco in corpo:
-                    return corpo.replace(blocco, "\n".join(righe_dopo), 1), (messaggio, blocco)
-        return None, None
+                if blocco.strip() and blocco in campo:
+                    return campo.replace(blocco, "\n".join(righe_dopo))
+        return None
 
     def esempi_simili(self, errore):
         """Testo con 1-2 riparazioni passate dello stesso errore (o della stessa classe di errore)."""

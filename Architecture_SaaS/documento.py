@@ -91,14 +91,34 @@ def normalizza_testo(testo):
                   lambda m: "\\" + m.group(1) if m.group(1) else m.group(2) + r"\.", testo)
 
 
+def _a_capo(codice):
+    """Gli a capo del testo che non stanno dentro parentesi sono righe della formula: in Typst serve ` \\ `."""
+    righe, livello, inizio = [], 0, 0
+    for i, c in _scorri(codice):
+        if c in "([{":
+            livello += 1
+        elif c in ")]}":
+            livello -= 1
+        elif c == "\n" and livello <= 0:
+            righe.append(codice[inizio:i])
+            inizio = i + 1
+    righe = [r.strip() for r in righe + [codice[inizio:]]]
+    unite = righe[:1]
+    for r in righe[1:]:
+        if not r:
+            continue
+        unite.append(r) if unite[-1].endswith("\\") or not unite[-1] else unite.append("\\ " + r)
+    return " ".join(unite)
+
+
 def normalizza_formula(formula):
-    return _matematica(formula.strip().removeprefix("$").removesuffix("$").strip())
+    return _matematica(_a_capo(formula.strip().removeprefix("$").removesuffix("$").strip()))
 
 
 def normalizza_blocco(b):
     note = [n.model_copy(update={"testo": normalizza_testo(n.testo)}) for n in b.note_formula]
     return Blocco(tipo=b.tipo, etichetta=normalizza_testo(b.etichetta), testo=normalizza_testo(b.testo),
-                  note_formula=[n for n in note if n.testo], cornice=b.cornice,
+                  note_formula=[n for n in note if n.testo or n.segno != "freccia"], cornice=b.cornice,
                   formule=[f for f in map(normalizza_formula, b.formule) if f],
                   tabella=[[normalizza_testo(c) for c in r] for r in b.tabella], disegno=b.disegno,
                   accanto_a=0 if b.tipo == "disegno" else b.accanto_a)
@@ -189,10 +209,52 @@ def _lato(riga, pos, proposto):
     return "sotto" if re.search(r"/\s*$", riga[:pos]) else proposto
 
 
+_RELAZIONI = sorted(["<==>", "==>", "-->", "<=>", "=>", "->", "<-", ":=", "!=", "<=", ">=", "==", "=", "<", ">"], key=len, reverse=True)
+_RX_RELAZIONE_NOME = re.compile(r"(?:approx|equiv|prop|tilde\.op|eq\.def|arrow\.r(?:\.double)?(?:\.long)?|arrow\.l(?:\.long)?)(?![\w.])")
+_DOPO_OPERATORE = tuple("=<>&(,[{^_+-/:") + ("approx", "equiv", "plus.minus", "minus.plus")
+
+
+def _relazione(riga, i):
+    """Lunghezza della relazione che comincia in `i` (0 se non ce n'è una)."""
+    if re.search(r"[\w.]$", riga[:i]) and riga[i].isalpha():
+        return 0
+    m = _RX_RELAZIONE_NOME.match(riga, i) if riga[i].isalpha() else None
+    return len(m.group(0)) if m else next((len(r) for r in _RELAZIONI if riga.startswith(r, i)), 0)
+
+
+def _pezzi(riga):
+    """Una riga divisa dove può andare a capo: prima di una relazione ("rel") o di un + e − ("op") non dentro parentesi."""
+    tagli, livello, salta = [], 0, -1
+    for i, c in _scorri(riga):
+        if i < salta:
+            continue
+        if c in "([{":
+            livello += 1
+        elif c in ")]}":
+            livello -= 1
+        if livello or len(c) > 1:
+            continue
+        prima = riga[:i].rstrip()
+        if c == "&":
+            m = re.match(r"&\s*(?:quad\s*)*", riga[i:])
+            dopo = i + m.end()
+            tagli.append((i, "rel"))
+            salta = dopo + (_relazione(riga, dopo) if dopo < len(riga) else 0)
+        elif n := _relazione(riga, i):
+            tagli.append((i, "rel"))
+            salta = i + n
+        elif (c in "+-" or riga.startswith(("plus.minus", "minus.plus"), i)) and prima \
+                and not prima.endswith(_DOPO_OPERATORE) and not re.search(r"(?<![\w.])(?:approx|equiv|prop)$", prima):
+            tagli.append((i, "op"))
+    if livello:
+        return [("inizio", riga)]  # parentesi sbilanciate: meglio non toccarla
+    tagli = [(0, "inizio")] + [(i, k) for i, k in tagli if i > 0]
+    fini = [i for i, _ in tagli[1:]] + [len(riga)]
+    return [(k, riga[i:f].strip()) for (i, k), f in zip(tagli, fini) if riga[i:f].strip()]
+
+
 def _formula(codice, note, usate):
-    """Formula semplice oppure, se contiene annota(n, ...), formula con le note e le righe in cui cadono."""
-    if not _RX_ANNOTA.search(codice):
-        return _campo(codice)
+    """Le righe della formula divise nei pezzi dove si può andare a capo, con le note dei pezzi marcati da annota(n, ...)."""
     righe, voci = _righe(codice), []
     for k, riga in enumerate(righe):
         pezzi, fine = [], 0
@@ -205,16 +267,12 @@ def _formula(codice, note, usate):
                 usate.add(n)
                 pezzi.append(f"annota(#{n},")
                 nota = note[n]
-                voci.append((k, f'(n: {n}, riga: {k}, lato: "{_lato(riga, m.start(), nota.lato)}", '
-                                f'segno: "{nota.segno}", colore: "{nota.colore}", testo: {_campo(_in_riga(nota.testo))}), '))
+                voci.append(f'(n: {n}, lato: "{_lato(riga, m.start(), nota.lato)}", segno: "{nota.segno}", '
+                            f'colore: "{nota.colore}", testo: {_campo(_in_riga(nota.testo))}), ')
             fine = m.end()
         righe[k] = "".join(pezzi) + riga[fine:]
-    if not voci:
-        return _campo(" \\ ".join(righe))
-    con_note = sorted({k for k, _ in voci})
-    misure = "".join(f"({k}, {_campo(righe[k].replace('&', ''))}), " for k in con_note)
-    testo = " \\ ".join(r + (f" riga(#{k})" if k in con_note else "") for k, r in enumerate(righe))
-    return f"(codice: {_campo(testo)}, righe: ({misure}), note: ({''.join(v for _, v in voci)}))"
+    elenco = "".join("(" + "".join(f'("{tipo}", {_campo(p)}), ' for tipo, p in _pezzi(r)) + "), " for r in righe)
+    return f"(righe: ({elenco}), note: ({''.join(voci)}))"
 
 
 def _in_riga(testo):
@@ -261,7 +319,7 @@ def rendi_blocco(b, grafici, grezzo=False):
     note, usate = {n.numero: n for n in reversed(b.note_formula)}, set()
     formule = "(" + "".join(_formula(f, note, usate) + ", " for f in b.formule) + ")"
     # Note senza un pezzo di formula a cui agganciarsi: si perde il collegamento, mai il testo.
-    sciolte = [_nota_sciolta(n) for n in b.note_formula if n.numero not in usate or note[n.numero] is not n]
+    sciolte = [_nota_sciolta(n) for n in b.note_formula if n.testo and (n.numero not in usate or note[n.numero] is not n)]
     testo = _RX_ANNOTA.sub("senza(", b.testo)
     return "\n\n".join([_comando(b, _campo(b.etichetta), _campo(testo), formule, grafici), *sciolte])
 

@@ -29,7 +29,8 @@ Regole:
 - Le parentesi dentro `annota` sono bilanciate e il pezzo sta su una riga sola (niente ` \ ` né `&` dentro).
 - Un numero per ogni pezzo segnato. Se due pezzi hanno la stessa scritta, usa due numeri e ripeti il testo.
 - Niente `underbrace`/`overbrace`: ogni parentesi con scritta è una nota con segno "graffa".
-- Una linea, un cerchio o una cornice SENZA scritta collegata non sono note.
+- Un cerchio, un riquadro, una sottolineatura o una graffa SENZA scritta sono comunque note, con `testo` vuoto: il
+  programma disegna solo il segno, del suo colore.
 - Il pezzo segnato deve stare in `formule`: se è in linea nel testo, sposta quella formula in `formule` dello stesso blocco.
 - Vale anche per i commenti lunghi, di più righe o con formule proprie, scritti lontano e uniti da una freccia alla formula:
   segno "freccia", e il pezzo è ciò che la punta della freccia tocca. Nel `testo` le formule in evidenza si scrivono con

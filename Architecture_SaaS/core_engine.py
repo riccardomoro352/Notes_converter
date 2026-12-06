@@ -71,6 +71,12 @@ USA_MATHPIX = True             # False = Gemini trascrive testo e formule dirett
 USA_SELF_HEALING = True        # riparazione automatica degli errori di compilazione
 USA_CONTROLLO_VISIVO = True    # 1 revisione per pagina. Senza, i disegni restano gli originali ripuliti
 USA_SVG = True                 # False = sempre i disegni originali ripuliti (una chiamata in meno)
+# Quanto deve somigliare un SVG all'originale per arrivare alla revisione, che poi decide guardando il confronto:
+#   "severa"     il controllo geometrico locale scarta anche piccoli scostamenti
+#   "tollerante" scarta solo i guasti grossi (pezzi mancanti, disegno fuori posto)
+#   "libera"     nessun controllo locale: decide solo la revisione
+FEDELTA_SVG = "tollerante"
+LARGHEZZA_CONFRONTO = {"severa": 1.0, "tollerante": 3.0}
 
 DPI_PDF = 200                  # rasterizzazione dei PDF in input
 DPI_CONTROLLO = 150            # render usato nel controllo visivo
@@ -393,24 +399,33 @@ def vettorializza(pagina, grezzi):
         return
     proposte = {d.numero: d.svg for d in risposta.disegni}
     for n, rif in riferimenti.items():
+        base = pagina.cartella / f"disegno_p{pagina.num}_{n}"
+        render = None
         try:
             svg = estrai_svg(proposte.get(n, ""))
+            base.with_name(base.name + "_proposta.svg").write_text(svg, encoding="utf-8")  # per giudicarlo a mano
             verifica_viewbox(svg, *rif.size)
             render = renderizza_svg(svg, rif.size)
-            fedele, difetti = confronto_geometrico(rif, render)
+            if FEDELTA_SVG == "libera":
+                fedele, difetti = True, []
+            else:
+                fedele, difetti = confronto_geometrico(rif, render, LARGHEZZA_CONFRONTO[FEDELTA_SVG])
         except Exception as e:
             fedele, difetti = False, [str(e)]
+        if render is not None:
+            confronto = Image.new("RGB", (rif.width, rif.height * 2 + 20), "gray")
+            confronto.paste(rif, (0, 0))
+            confronto.paste(render, (0, rif.height + 20))
+            confronto.save(base.with_name(base.name + "_confronto.png"))  # sopra l'originale, sotto l'SVG
         if not fedele:
-            log.info(f"   {pagina.tag} 🖼️ disegno {n}: SVG non fedele ({difetti[0]}), uso l'originale ripulito.")
+            log.info(f"   {pagina.tag} 🖼️ disegno {n}: SVG scartato dal controllo geometrico ({'; '.join(difetti)}), "
+                     f"uso l'originale ripulito.")
             continue
-        percorso = pagina.cartella / f"disegno_p{pagina.num}_{n}.svg"
+        percorso = base.with_suffix(".svg")
         percorso.write_text(svg, encoding="utf-8")
         pagina.grafici[n] = percorso
-        confronto = Image.new("RGB", (rif.width, rif.height * 2 + 20), "gray")
-        confronto.paste(rif, (0, 0))
-        confronto.paste(render, (0, rif.height + 20))
         pagina.confronti[n] = confronto
-        log.info(f"   {pagina.tag} ✏️ disegno {n}: SVG geometricamente fedele, in attesa di revisione.")
+        log.info(f"   {pagina.tag} ✏️ disegno {n}: SVG passato al controllo geometrico ({FEDELTA_SVG}), in attesa di revisione.")
 
 
 def usa_ripulito(pagina, n):
@@ -743,7 +758,7 @@ def manutenzione_memoria():
 # ==========================================
 if __name__ == "__main__":
     configura_log()
-    file_test = BASE_DIR / "test_inputs" / "prova4.png"
+    file_test = BASE_DIR / "test_inputs" / "prova.png"
     if file_test.exists():
         processa_documento(file_test)
     else:

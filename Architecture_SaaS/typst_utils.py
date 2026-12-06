@@ -42,7 +42,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   evidenza: (..e) => math.display(e.pos().join[, ]), senza: (..e) => e.pos().join[, ], annota: (n, ..e) => e.pos().join[, ], riga: _ => [],
   grid: _solo, table: _solo, stack: _solo, columns: _solo, place: _solo, move: _solo, rotate: _solo,
   scale: _solo, pad: _solo, align: _solo, block: _solo, hide: _solo, figure: _solo, page: _solo,
-  heading: _solo, footnote: _solo, box: _forma, rect: _forma, square: _forma, circle: _forma, ellipse: _forma,
+  heading: _solo, footnote: _solo, box: _forma, rect: _forma, ellipse: _forma,
   text: _testo, v: _nulla, line: _nulla, pagebreak: _nulla, colbreak: _nulla, image: _nulla,
 )
 #let _t(r) = eval(r.text.trim(), mode: "markup", scope: _ambito)
@@ -75,17 +75,20 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   text(size: 9pt, fill: _tinte.at(a.colore), {
     set par(justify: false)
     set align(if lunga { left } else { center })
+    // Nei commenti lunghi le frazioni in linea si leggono a fatica: hanno la grandezza piena.
+    show math.frac: f => if lunga { math.display(f) } else { f }
     _t(a.testo)
   }))
 // Dispone le note a livelli. Ogni nota sta tra le verticali delle note vicine non ancora disposte e contiene la propria:
 // così i connettori sono segmenti dritti che non attraversano mai un'altra nota.
 #let _piano(id, riga, lato, note, W) = {
   let o = _punto(id, "origine")
-  let v = ()
+  let (v, soli) = ((), ())
   for a in note.filter(a => a.riga == riga and a.lato == lato) {
     let (s, d, t, b) = ("s", "d", "a", "b").map(c => _punto(id, a.n, c))
     if o == none or none in (s, d, t, b) { continue }
-    v.push((a: a, x0: s.x - o.x, x1: d.x - o.x, y0: t.y - o.y, y1: b.y - o.y, x: (s.x + d.x) / 2 - o.x))
+    let p = (a: a, x0: s.x - o.x, x1: d.x - o.x, y0: t.y - o.y, y1: b.y - o.y, x: (s.x + d.x) / 2 - o.x)
+    if a.testo.text.trim() == "" { soli.push(p) } else { v.push(p) }  // segno senza scritta: niente connettore
   }
   v = v.sorted(key: p => p.x)
   // Verticali vicine: si distanziano, restando finché si può sotto il proprio pezzo.
@@ -120,7 +123,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
     v = range(v.len()).filter(i => i not in messi).map(i => vv.at(i))
     y += alto + 5pt
   }
-  (posti: posti, alto: if posti.len() == 0 { 0pt } else { y - 2pt })
+  (posti: posti, soli: soli, alto: if posti.len() == 0 { 0pt } else { y - 2pt })
 }
 #let _segno(p, giu) = {
   let c = 0.7pt + _tinte.at(p.a.colore)
@@ -136,23 +139,28 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
     let h = p.y1 - p.y0
     place(top + left, dx: x0 - m, dy: p.y0, rect(width: x1 - x0 + 2 * m, height: h, stroke: c, radius: if tondo { h / 2 } else { 1pt })) }
 }
-#let _fa(f) = block(width: 100%, above: 0.9em, below: 0.9em, breakable: false, { _ann.step(); layout(s => {
+// Una riga di formula, con le note dei suoi pezzi. sx e dx sono gli spazi che la allineano alle altre righe.
+#let _riga(f) = block(width: 100%, above: 0.6em, below: 0.6em, breakable: false, { _ann.step(); layout(s => {
   let id = _ann.get().first()
   let W = s.width
-  let mat(codice, fascia) = eval("$ " + codice + " $", mode: "markup", scope: _ambito + (annota: _annota(id, f.note), riga: fascia))
-  let codice = f.codice.text.trim()
-  let m = measure(mat(codice, k => []))
+  let mat(codice, fascia) = eval("$ #_sx_ " + codice + " #_dx_ $", mode: "markup",
+    scope: _ambito + (annota: _annota(id, f.note), _sx_: box(width: f.sx), _dx_: box(width: f.dx, if f.note.len() > 0 { fascia(0) })))  // le fasce delle note stanno nello spazio a destra: non spostano la riga
+  let note = f.note.map(a => (..a, riga: 0))
+  let con-note = if note.len() > 0 { (0,) } else { () }
+  let righe = (f.codice,)
+  let codice = f.codice
+  let m = measure(mat(codice, _ => []))
   let q = calc.min(1, W / m.width)
   // Ingombro di ogni riga sopra e sotto la sua linea di base.
   let mis = (:)
-  for (k, r) in f.righe {
-    let t = r.text.trim()
-    let su = measure(mat(t + " riga(#0)", _ => box(width: 0pt, height: 900pt, baseline: 900pt))).height - 900pt
+  for k in con-note {
+    let t = righe.at(k).replace("&", "")
+    let su = measure(mat(t, _ => box(width: 0pt, height: 900pt, baseline: 900pt))).height - 900pt
     mis.insert(str(k), (su, measure(mat(t, _ => [])).height - su))
   }
   // Calcolati qui e non dentro l'equazione, dove il testo delle note avrebbe un altro ingombro.
   let piani = (:)
-  for (k, _) in f.righe { piani.insert(str(k), ("sopra", "sotto").map(l => _piano(id, k, l, f.note, W))) }
+  for k in con-note { piani.insert(str(k), ("sopra", "sotto").map(l => _piano(id, k, l, note, W))) }
   let fascia(k) = {
     let (su, giu) = piani.at(str(k)).map(p => p.alto)
     let (a, b) = mis.at(str(k))
@@ -162,12 +170,13 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   place(top + left, _meta((id, "origine")))
   let e = mat(codice, fascia)
   if q < 1 { scale(x: q * 100%, y: q * 100%, reflow: true, box(width: m.width, e)) } else { e }
-  context for (k, _) in f.righe {
+  context for k in con-note {
     let (o, b) = (_punto(id, "origine"), _punto(id, k, "base"))
     if o == none or b == none { continue }
     let (a, pr) = mis.at(str(k))
     for (lato, piano) in ("sopra", "sotto").zip(piani.at(str(k))) {
       let giu = lato == "sotto"
+      for p in piano.soli { _segno(p, giu) }
       let bordo = b.y - o.y + q * (if giu { pr } else { -a })
       for p in piano.posti {
         _segno(p, giu)
@@ -183,11 +192,73 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
     }
   }
 }) })
+
+// Formula in evidenza. Una riga troppo larga va a capo sulle relazioni (=, <, →...) e, se non basta, su + e −: la
+// grandezza delle formule è la stessa in tutto il documento. Si rimpicciolisce solo un pezzo che non entra nemmeno da
+// solo nella riga. Ogni riga è un blocco a sé, così una derivazione lunga continua sul foglio dopo invece di lasciare
+// un vuoto; l'allineamento sul segno = lo calcola il template misurando le righe.
+#let _fa(f) = block(width: 100%, above: 0.9em, below: 0.9em, layout(s => {
+  let W = s.width
+  // Misure con i segni veri: un cerchio o un riquadro allargano un po' il pezzo che contengono.
+  let largo(t) = measure(eval("$ " + t + " $", mode: "markup", scope: _ambito + (annota: _annota(0, f.note)))).width
+  let unisci(pezzi) = if pezzi.len() == 0 { "" } else { pezzi.map(p => p.t).join(" ") }
+  let righe = ()
+  for r in f.righe {
+    let pezzi = r.map(p => (tipo: p.at(0), t: p.at(1).text.trim()))
+    if pezzi.len() == 1 or largo(unisci(pezzi)) <= W { righe.push(pezzi); continue }
+    // Si riempie ogni riga. Quando un pezzo non ci sta, si preferisce andare a capo sull'ultima relazione della riga
+    // (=, <, →...), purché la riga resti piena almeno a metà; altrimenti si va a capo prima di quel + o −.
+    let (spezzate, cur) = ((), ())
+    for p in pezzi {
+      if cur.len() == 0 or largo(unisci(cur + (p,))) <= W { cur.push(p); continue }
+      let j = range(1, cur.len()).rev().find(i => cur.at(i).tipo == "rel")
+      if j != none and largo(unisci(cur.slice(0, j))) >= 0.5 * W and largo(unisci(cur.slice(j) + (p,))) <= W {
+        spezzate.push(cur.slice(0, j))
+        cur = cur.slice(j) + (p,)
+      } else {
+        spezzate.push(cur)
+        cur = (p,)
+      }
+    }
+    spezzate.push(cur)
+    // Le righe nuove si allineano al punto di allineamento della riga originale, o alla sua prima relazione.
+    let allineata = pezzi.any(p => p.t.starts-with("&"))
+    for (i, riga) in spezzate.enumerate() {
+      if i == 0 {
+        if not allineata {
+          let j = riga.position(p => p.tipo == "rel")
+          if j == none { riga.at(0).t = "& " + riga.at(0).t } else { riga.at(j).t = "&" + riga.at(j).t }
+        }
+      } else if not riga.at(0).t.starts-with("&") {
+        riga.at(0).t = (if riga.at(0).tipo == "op" { "& quad " } else { "&" }) + riga.at(0).t
+      }
+      righe.push(riga)
+    }
+  }
+  // Ogni riga divisa nel punto di allineamento: (a sinistra, a destra). Senza allineamento la riga è centrata.
+  let allineata = righe.any(r => r.any(p => p.t.starts-with("&")))
+  let parti = righe.map(r => {
+    let j = r.position(p => p.t.starts-with("&"))
+    if j == none { if allineata { (unisci(r), "") } else { (none, unisci(r)) } }
+    else { (unisci(r.slice(0, j)), (r.at(j).t.slice(1), ..r.slice(j + 1).map(p => p.t)).join(" ")) }
+  })
+  // Dove inizia la parte destra di ogni riga: le parti destre partono tutte dallo stesso punto.
+  let inizio = parti.map(((a, b)) => if a == none or a.trim() == "" { 0pt } else { largo(a + " " + b) - largo(b) })
+  let punto = inizio.fold(0pt, calc.max)
+  let larghe = parti.zip(inizio).map((((a, b), x)) => punto - x + largo(if a == none { b } else { a + " " + b }))
+  let totale = larghe.fold(0pt, calc.max)
+  for ((a, b), x, l) in parti.zip(inizio, larghe) {
+    let codice = if a == none { b } else { a + " " + b }
+    let (sx, dx) = if a == none { (0pt, 0pt) } else { (punto - x, totale - l) }
+    let note = f.note.filter(n => codice.contains("annota(#" + str(n.n) + ","))
+    _riga((codice: codice, note: note, sx: sx, dx: dx))
+  }
+}))
 #let _formula(f) = if type(f) == dictionary { _fa(f) } else { _f(f) }
 
 #let _corpo(testo, formule) = { if _pieno(testo) { _t(testo) }; for f in formule { _formula(f) } }
 #let _riquadro(nome, colore, sfondo, et, testo, formule, ..a) = block(
-  width: 100%, above: 1.2em, below: 1.2em, inset: (x: 10pt, y: 8pt), radius: 2pt, breakable: false,
+  width: 100%, above: 1.2em, below: 1.2em, inset: (x: 10pt, y: 8pt), radius: 2pt, breakable: true,
   fill: sfondo, stroke: (left: 2.5pt + colore), ..a)[
   #text(size: 9pt, weight: "bold", fill: colore)[#nome#if _pieno(et) [ · #_t(et)]] #parbreak() #_corpo(testo, formule)]
 
@@ -203,7 +274,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // aumentare l'altezza; altrimenti sotto.
 #let _cornici = (giallo: rgb("c08a00"), arancione: rgb("d9690f"), nero: luma(60), rosso: _tinte.rosso, blu: _tinte.blu, verde: _tinte.verde)
 #let _larga(f) = if type(f) == dictionary {
-  (_larga(f.codice), ..f.note.map(a => measure(_etichetta(a, auto)).width / 0.6 + 4pt)).fold(0pt, calc.max)
+  (..f.righe.map(r => _larga(raw(r.map(p => p.at(1).text.trim()).join(" ")))), ..f.note.map(a => measure(_etichetta(a, auto)).width / 0.6 + 4pt)).fold(0pt, calc.max)
 } else { measure(eval("$ " + f.text.trim() + " $", mode: "markup", scope: _ambito)).width }
 #let b-risultato(et, testo, formule, colore) = block(width: 100%, above: 1.2em, below: 1.2em, breakable: false, layout(s => {
   let c = _cornici.at(colore)
@@ -238,8 +309,9 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   let d = { _in-colonna.update(true); disegno; _in-colonna.update(false) }
   let resto = s.width - w - spazio
   let alto = measure(block(width: resto, testo)).height
-  // Se il testo è corto il gruppo non si spezza tra due fogli; se è lungo il disegno resta in alto.
-  let corto = alto < 13cm
+  // Il gruppo resta intero solo se il testo non è molto più alto del disegno: altrimenti il testo continua sul foglio
+  // dopo e il disegno resta in alto. Un vuoto a fine foglio può nascere solo da un disegno che non ci sta.
+  let corto = alto <= measure(block(width: w, d)).height + 1.5cm
   let celle = if lato == "sinistra" { ((w, d), (resto, testo)) } else { ((resto, testo), (w, d)) }
   block(breakable: not corto, grid(columns: celle.map(c => c.first()), column-gutter: spazio,
     align: left + (if corto { horizon } else { top }), ..celle.map(c => c.last())))

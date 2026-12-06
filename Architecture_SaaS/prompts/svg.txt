@@ -17,6 +17,15 @@ CURVE:
    rx = metà della distanza. Controlla per ognuno da che parte passa rispetto all'asse e al punto vicino.
 5. Frecce: disegnale come piccoli <path> espliciti, orientati come nel disegno. NON usare <marker>.
 
+DIAGRAMMI (Feynman, schemi, assi, grafici semplici): sono fatti di pochi elementi, ricostruiscili con elementi puliti.
+- Linee di particella: segmenti o archi. Fermioni: linea continua con una piccola freccia piena a metà, nel verso del
+  disegno. Fotoni/bosoni: linea ondulata (path con una sequenza regolare di curve "q"/"t" lungo il tratto). Gluoni:
+  spirale a riccioli. Scalari: linea tratteggiata (stroke-dasharray). Loop: cerchio o ellisse.
+- Vertici e blob: punti pieni o cerchi, con la stessa grandezza relativa; un blob tratteggiato o rigato resta tale.
+- Assi: segmento con freccia; tacche come brevi trattini; tratti evidenziati (spessi o colorati) come rettangoli o
+  linee spesse dello stesso colore; i puntini o trattini di continuazione uno per uno.
+- Gli estremi delle linee che si toccano nel disegno devono coincidere esattamente nell'SVG.
+
 CONTENUTO:
 6. Tutti e soli gli elementi del disegno, con i loro colori. Sfondo trasparente.
 7. Etichette ESATTE come nello schizzo, con <text> in font-family "Times New Roman", nella stessa posizione e di

@@ -211,8 +211,11 @@ def _allinea(originale, render):
     return allineato
 
 
-def confronto_geometrico(originale, render):
-    """Confronta i tratti sovrapponendo i disegni. Restituisce (accettabile, elenco dei difetti)."""
+def confronto_geometrico(originale, render, larghezza=1.0):
+    """Confronta i tratti sovrapponendo i disegni. Restituisce (accettabile, elenco dei difetti).
+
+    larghezza moltiplica tolleranze e buchi ammessi: 1 = severo, valori più alti scartano solo i guasti grossi.
+    """
     render = _allinea(originale, render)
     lato = max(originale.size)
     minimo = 0.0005 * originale.width * originale.height  # sotto: solo rumore di colore sui bordi
@@ -227,7 +230,7 @@ def confronto_geometrico(originale, render):
                     (da & ~strut, "un'etichetta o un segno", TOLLERANZA_ETICHETTE, BUCO_MAX_ETICHETTE)):
                 if parte.sum() < minimo:
                     continue
-                buco = _buco(parte, verso, tolleranza * lato)
-                if buco > massimo * lato:
+                buco = _buco(parte, verso, tolleranza * larghezza * lato)
+                if buco > massimo * larghezza * lato:
                     difetti.append(f"{testo} {cosa} (colore: {nome}, estensione {buco / lato:.1%})")
     return not difetti, difetti

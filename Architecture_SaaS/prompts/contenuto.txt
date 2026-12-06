@@ -49,7 +49,7 @@ COME SI SCRIVONO I CAMPI
 - `testo`, `etichetta`, celle, testo delle note: testo semplice, formule in linea tra $...$ in sintassi Typst. Niente a capo, niente LaTeX.
   Nel testo le frecce sono caratteri: → ⟶ ⇒.
 - `formule`: una formula Typst per voce, SENZA i $. Una derivazione a più passaggi è una voce sola, allineata con `&` e
-  andata a capo con ` \ `. Spezza su più righe le formule lunghe.
+  andata a capo con ` \ ` (un semplice a capo non basta). Spezza su più righe le formule lunghe.
 - Colori della penna (vedi SKILL: COLORI): `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo; `rosso(...)`, `blu(...)`, `verde(...)` in una formula.
 - In una formula: `ket(x)`, `bra(x)`, `braket(x, y)`; `valutato(espressione, k_0 = omega_k)` per la barra di valutazione;
   `annota(n, pezzo)` per il pezzo a cui è collegata la nota n; parole tra virgolette ("se"); vettori `arrow(k)`; `cases(...)`, `mat(...)`.

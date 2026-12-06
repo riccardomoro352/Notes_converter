@@ -15,11 +15,13 @@ C. LOGICA: un commento deve stare dopo ciò a cui si riferisce; titoli e tipi di
    Un'etichetta o un titolo che nella foto NON è scritto è inventato: sostituisci il blocco togliendolo.
 D. RESA: nel render non devono comparire comandi stampati come testo, simboli sbagliati o testi fuori margine.
    Una formula rimpicciolita perché troppo lunga va spezzata su più righe con `&` e ` \ `.
-E. DISEGNI: per ogni CONFRONTO verifica con severità curve (forma, continuità, da che parte passano rispetto ad assi e
-   punti), frecce (presenza e verso), punti, assi ed etichette (testo, lettere greche, apici e pedici, posizione).
-   NON sono difetti: tratti più regolari, font di stampa, piccole differenze di spessore o tinta.
-   In `disegni_infedeli` metti il numero di ogni disegno con un difetto che ne cambia il significato o lo rende poco
-   presentabile; nel dubbio mettilo: verrà usato il disegno originale.
+E. DISEGNI: per ogni CONFRONTO controlla che la versione vettoriale dica la STESSA COSA dell'originale: ci sono tutti gli
+   elementi (linee, curve, assi, punti, frecce con il loro verso, tratti ondulati o tratteggiati, colori che distinguono
+   le parti) e tutte le etichette con il testo giusto (lettere greche, segni, apici e pedici) accanto all'elemento giusto?
+   Le curve passano dalla stessa parte di assi e punti? I collegamenti tra le linee (vertici, incroci) sono gli stessi?
+   NON sono difetti: tratti più regolari, lunghezze e posizioni un po' diverse, font di stampa, spessori, tinte.
+   In `disegni_infedeli` metti il numero di un disegno SOLO se manca qualcosa, c'è qualcosa in più, un'etichetta è
+   sbagliata o un elemento cambia significato: verrà usato il disegno originale.
 
 F. NOTE DI FORMULA: nel render ogni nota è unita da una linea al pezzo marcato con `annota(n, pezzo)`. Confronta con la
    foto una nota alla volta: dove inizia e dove finisce il segno? Il pezzo marcato deve essere esattamente quello, né

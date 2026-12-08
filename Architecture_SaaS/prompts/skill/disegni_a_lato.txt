@@ -5,8 +5,11 @@ li ricava il programma dal `box_2d`: tu devi dire QUALI blocchi gli stanno accan
 - In ogni blocco scritto di fianco al disegno metti `accanto_a` = numero del disegno. In tutti gli altri, e nel blocco
   "disegno" stesso, `accanto_a` = 0. Ogni tipo di blocco può stare accanto: formule, risultati, punti, titoli, note...
 - Di fianco vuol dire alla stessa altezza: confronta il bordo superiore e inferiore del disegno (etichette e didascalia
-  comprese) con le righe di testo alla sua sinistra o destra. Un blocco sta accanto se almeno metà della sua altezza cade
-  in quella fascia. I testi sopra o sotto il disegno hanno 0.
+  comprese) con le righe di testo alla sua sinistra o destra. Un blocco sta accanto se almeno un terzo della sua altezza
+  cade in quella fascia. I testi sopra o sotto il disegno hanno 0.
+- Quindi anche un blocco di fianco al disegno solo in parte (il disegno comincia o finisce a metà del blocco) va
+  accanto: un disegno alto affiancato a poco testo lascerebbe spazio vuoto, e il documento deve restare compatto
+  come gli appunti.
 - I blocchi accanto allo stesso disegno sono consecutivi; il blocco "disegno" va subito prima di loro.
 - Le scritte sopra o sotto il disegno che lo descrivono (nella sua stessa colonna) sono la sua didascalia: `testo` del blocco
   "disegno", non blocchi a parte.

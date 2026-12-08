@@ -19,11 +19,31 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   it
 }
 
+// Compattezza della pagina, scelta dal programma: un fattore k che moltiplica gli spazi verticali (e riduce un po' i
+// disegni). Viaggia come spaziatura dei paragrafi (0.75em * k) e non come `state`: così si legge subito, senza
+// un giro di layout in più.
+#let _k() = par.spacing.to-absolute() / (0.75em).to-absolute()
+#let _bl(sopra, sotto, ..a) = context { let k = _k(); block(above: sopra * k, below: sotto * k, ..a) }
+// Spazio libero fino a fondo foglio per un blocco: due segnaposti fuori dal flusso, uno prima del blocco (resta dove
+// finisce il contenuto precedente anche se il blocco passa al foglio dopo) e uno in cima al blocco. Se il blocco è nello
+// stesso foglio vale il secondo (esatto); altrimenti il primo più lo spazio sopra il blocco, che quasi sempre coincide.
+// Restituisce (spazio, esatto).
+#let _vani = counter("_vani")
+#let _vano(id, dentro: false) = place([#metadata(id)#label((if dentro { "vanoi" } else { "vano" }) + str(id))])
+#let _libero(id, sopra) = {
+  let (a, b) = ("vano", "vanoi").map(n => query(label(n + str(id))).map(m => m.location().position()))
+  if a.len() == 0 { return none }
+  let esatto = b.len() > 0 and b.first().page == a.first().page
+  let y = if esatto { b.first().y } else { a.first().y + (sopra * _k()).to-absolute() }
+  let fondo = page.margin.bottom
+  (page.height - (if type(fondo) == relative { fondo.length } else { fondo }) - y, esatto)
+}
+
 #let colore-titoli = rgb("1f4e79")
 #show heading: set text(fill: colore-titoli)
 #show heading.where(level: 1): set text(size: 15pt)
-#show heading.where(level: 1): it => block(
-  width: 100%, above: 1.6em, below: 1em, sticky: true,
+#show heading.where(level: 1): it => _bl(1.6em, 1em,
+  width: 100%, sticky: true,
   stroke: (bottom: 0.7pt + colore-titoli), inset: (bottom: 0.35em), it.body)
 #show heading.where(level: 2): set text(size: 12.5pt)
 #show heading.where(level: 2): set block(above: 1.4em, below: 0.8em)
@@ -48,7 +68,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let _t(r) = eval(r.text.trim(), mode: "markup", scope: _ambito)
 #let _pieno(r) = r.text.trim() != ""
 // Una formula più larga dello spazio disponibile viene rimpicciolita: non può uscire né sovrapporsi.
-#let _f(r) = block(width: 100%, above: 0.9em, below: 0.9em, layout(s => {
+#let _f(r) = _bl(0.9em, 0.9em, width: 100%, layout(s => {
   let e = eval("$ " + r.text.trim() + " $", mode: "markup", scope: _ambito)
   let m = measure(e)
   if m.width > s.width { let q = s.width / m.width * 100%; scale(x: q, y: q, reflow: true, box(width: m.width, e)) } else { e }
@@ -140,7 +160,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
     place(top + left, dx: x0 - m, dy: p.y0, rect(width: x1 - x0 + 2 * m, height: h, stroke: c, radius: if tondo { h / 2 } else { 1pt })) }
 }
 // Una riga di formula, con le note dei suoi pezzi. sx e dx sono gli spazi che la allineano alle altre righe.
-#let _riga(f) = block(width: 100%, above: 0.6em, below: 0.6em, breakable: false, { _ann.step(); layout(s => {
+#let _riga(f) = _bl(0.6em, 0.6em, width: 100%, breakable: false, { _ann.step(); layout(s => {
   let id = _ann.get().first()
   let W = s.width
   let mat(codice, fascia) = eval("$ #_sx_ " + codice + " #_dx_ $", mode: "markup",
@@ -197,7 +217,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // grandezza delle formule è la stessa in tutto il documento. Si rimpicciolisce solo un pezzo che non entra nemmeno da
 // solo nella riga. Ogni riga è un blocco a sé, così una derivazione lunga continua sul foglio dopo invece di lasciare
 // un vuoto; l'allineamento sul segno = lo calcola il template misurando le righe.
-#let _fa(f) = block(width: 100%, above: 0.9em, below: 0.9em, layout(s => {
+#let _fa(f) = _bl(0.9em, 0.9em, width: 100%, layout(s => {
   let W = s.width
   // Misure con i segni veri: un cerchio o un riquadro allargano un po' il pezzo che contengono.
   let largo(t) = measure(eval("$ " + t + " $", mode: "markup", scope: _ambito + (annota: _annota(0, f.note)))).width
@@ -257,8 +277,8 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let _formula(f) = if type(f) == dictionary { _fa(f) } else { _f(f) }
 
 #let _corpo(testo, formule) = { if _pieno(testo) { _t(testo) }; for f in formule { _formula(f) } }
-#let _riquadro(nome, colore, sfondo, et, testo, formule, ..a) = block(
-  width: 100%, above: 1.2em, below: 1.2em, inset: (x: 10pt, y: 8pt), radius: 2pt, breakable: true,
+#let _riquadro(nome, colore, sfondo, et, testo, formule, ..a) = _bl(1.2em, 1.2em,
+  width: 100%, inset: (x: 10pt, y: 8pt), radius: 2pt, breakable: true,
   fill: sfondo, stroke: (left: 2.5pt + colore), ..a)[
   #text(size: 9pt, weight: "bold", fill: colore)[#nome#if _pieno(et) [ · #_t(et)]] #parbreak() #_corpo(testo, formule)]
 
@@ -267,7 +287,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let b-sottotitolo(et, testo, formule) = { heading(level: 2)[#_t(testo)#if _pieno(et) [#h(1fr)#text(size: 9.5pt, weight: "regular", fill: luma(110), _t(et))]]; for f in formule { _formula(f) } }
 #let b-paragrafo(et, testo, formule) = block(width: 100%)[#if _pieno(et) [*#_t(et)* ]#_corpo(testo, formule)]
 #let b-formula(et, testo, formule) = b-paragrafo(et, testo, formule)
-#let b-punto(et, testo, formule) = block(width: 100%, above: 0.9em, below: 0.9em, grid(
+#let b-punto(et, testo, formule) = _bl(0.9em, 0.9em, width: 100%, grid(
   columns: (auto, 1fr), column-gutter: 0.6em, align: left + top, if _pieno(et) { _t(et) } else [•], _corpo(testo, formule)))
 #let b-definizione(et, testo, formule) = _riquadro("Definizione", rgb("b7950b"), rgb("fffbe6"), et, testo, formule)
 // Risultato: cornice colorata larga quanto serve. Il nome, dello stesso colore, sta a destra se c'è posto senza
@@ -276,50 +296,134 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let _larga(f) = if type(f) == dictionary {
   (..f.righe.map(r => _larga(raw(r.map(p => p.at(1).text.trim()).join(" ")))), ..f.note.map(a => measure(_etichetta(a, auto)).width / 0.6 + 4pt)).fold(0pt, calc.max)
 } else { measure(eval("$ " + f.text.trim() + " $", mode: "markup", scope: _ambito)).width }
-#let b-risultato(et, testo, formule, colore) = block(width: 100%, above: 1.2em, below: 1.2em, breakable: false, layout(s => {
+// Nella cornice vanno solo le formule: il nome e ogni commento (testo) stanno fuori, insieme, nel colore della cornice.
+// Il testo resta dentro solo se il risultato non ha formule.
+#let _fuori(testo, formule) = _pieno(testo) and formule.len() > 0
+#let _nome(et, testo, formule, c) = text(fill: c, size: 10pt, {
+  set par(justify: false)
+  let righe = ()
+  if _pieno(et) { righe.push(text(weight: "bold", _t(et))) }
+  if _fuori(testo, formule) { righe.push(text(size: 9.5pt, _t(testo))) }
+  righe.join(linebreak())
+})
+#let _parola(et, testo, formule) = {
+  let parole = (if _pieno(et) { et.text.split(regex("\s+")).map(p => text(weight: "bold", size: 10pt, p)) } else { () }) + (if _fuori(testo, formule) { testo.text.split(regex("\s+")).map(p => text(size: 9.5pt, p)) } else { () })
+  parole.map(p => measure(p).width).fold(0pt, calc.max)
+}
+#let _cornice-larga(testo, formule) = {
+  let pezzi = formule.map(_larga) + if _pieno(testo) and not _fuori(testo, formule) { (measure(_t(testo)).width,) } else { () }
+  pezzi.fold(0pt, calc.max) + 1pt + 24pt
+}
+#let _ris(et, testo, formule, colore, W) = {
   let c = _cornici.at(colore)
-  let (bx, by, vuoto) = (12pt, 9pt, 12pt)
-  let pezzi = formule.map(_larga) + if _pieno(testo) { (measure(_t(testo)).width,) } else { () }
-  let largo = calc.min(pezzi.fold(0pt, calc.max) + 1pt + 2 * bx, s.width)
-  let cornice = block(width: largo, inset: (x: bx, y: by), radius: 3pt, stroke: 1.3pt + c, align(left, _corpo(testo, formule)))
-  if not _pieno(et) { return align(center, cornice) }
-  let nome = text(fill: c, weight: "bold", size: 10pt, { set par(justify: false); _t(et) })
-  let accanto = calc.min(measure(nome).width + 1pt, s.width - largo - vuoto)
+  let (by, vuoto) = (9pt, 12pt)
+  let largo = calc.min(_cornice-larga(testo, formule), W)
+  let dentro = if _fuori(testo, formule) { for f in formule { _formula(f) } } else { _corpo(testo, formule) }
+  let cornice = block(width: largo, inset: (x: 12pt, y: by), radius: 3pt, stroke: 1.3pt + c, align(left, dentro))
+  if not (_pieno(et) or _fuori(testo, formule)) { return align(center, cornice) }
+  let nome = _nome(et, testo, formule, c)
+  let accanto = calc.min(measure(nome).width + 1pt, W - largo - vuoto)
   // Il nome può andare a capo, ma non dentro una parola né oltre l'altezza della cornice.
-  let parola = et.text.split(regex("\s+")).map(p => measure(text(weight: "bold", size: 10pt, p)).width).fold(0pt, calc.max)
-  let alto = measure(cornice, width: s.width).height
+  let parola = _parola(et, testo, formule)
+  let alto = measure(cornice, width: W).height
   let ci-sta = accanto >= calc.min(parola, measure(nome).width) and measure(box(width: calc.max(accanto, 1pt), nome)).height <= alto
   align(center, if ci-sta {
     grid(columns: (largo, accanto), column-gutter: vuoto, align: left + horizon, cornice, nome)
   } else { stack(spacing: 5pt, cornice, box(width: 100%, align(center, nome))) })
+}
+#let b-risultato(et, testo, formule, colore) = _bl(1.2em, 1.2em, width: 100%, breakable: false, layout(s => _ris(et, testo, formule, colore, s.width)))
+// Risultati consecutivi stanno sulla stessa riga se ognuno ci sta senza mandare a capo le formule; altrimenti uno sotto
+// l'altro. Larghezze provate in ordine: nome a destra, nome sotto su una riga, nome sotto a capo tra le parole.
+#let _ris-misure(et, testo, formule) = {
+  let cornice = _cornice-larga(testo, formule)
+  if not (_pieno(et) or _fuori(testo, formule)) { return (cornice, cornice, cornice) }
+  let nome = measure(_nome(et, testo, formule, black)).width + 1pt
+  (cornice + 12pt + nome, calc.max(cornice, nome), calc.max(cornice, _parola(et, testo, formule)))
+}
+#let b-risultati(..r) = _bl(1.2em, 1.2em, width: 100%, layout(s => {
+  let r = r.pos()
+  let vuoto = 18pt
+  let misure = r.map(x => _ris-misure(x.at(0), x.at(1), x.at(2)))
+  let netto = s.width - vuoto * (r.len() - 1)
+  let scelta = range(3).find(k => misure.map(m => m.at(k)).sum() <= netto)
+  if scelta == none { for x in r { b-risultato(..x) } } else {
+    let minimi = misure.map(m => m.at(scelta))
+    let celle = minimi.map(m => m + (netto - minimi.sum()) / r.len())
+    grid(columns: celle, column-gutter: vuoto, align: center + horizon, ..r.zip(celle).map(((x, w)) => _ris(..x, w)))
+  }
 }))
 #let b-nota(et, testo, formule) = { set text(size: 10pt); _riquadro("Nota", luma(110), luma(246), et, testo, formule) }
-#let b-tabella(n, celle, et, testo, formule) = { _corpo(testo, formule); block(width: 100%, above: 1.2em, below: 1.2em, align(center, {
+#let b-tabella(n, celle, et, testo, formule) = { _corpo(testo, formule); _bl(1.2em, 1.2em, width: 100%, align(center, {
   if _pieno(et) [*#_t(et)* #parbreak()]
   table(columns: n, inset: 6pt, stroke: 0.5pt + luma(160), align: center + horizon, ..celle.map(_t)) })) }
-#let _in-colonna = state("_in-colonna", false)
-#let b-disegno(file, et, testo, formule) = block(width: 100%, above: 1.3em, below: 1.3em, breakable: false, align(center, {
-  if file == none { block(inset: 8pt, stroke: (paint: red, dash: "dashed"))[Disegno non recuperato: vedi gli appunti originali] }
-  else { layout(s => { let i = image(file); let m = measure(i); let q = if _in-colonna.get() { calc.min(s.width / m.width, 6cm / m.height) } else { calc.min(0.62 * s.width / m.width, 4.5cm / m.height) }; image(file, width: m.width * q) }) }
-  if _pieno(et) or _pieno(testo) { block(above: 0.7em, text(size: 9.5pt, fill: luma(80))[#if _pieno(et) [*#_t(et)* ]#_t(testo)]) }
-  for f in formule { _formula(f) } }))
+// Un disegno che non ci sta nello spazio rimasto nel foglio si rimpicciolisce fino a RESTRINGI della sua misura
+// (mai sotto 2 cm) invece di passare al foglio dopo lasciando un vuoto.
+#let RESTRINGI = 0.6
+// Restituisce (contenuto, altezza): l'altezza è calcolata e non misurata, così il layout converge in fretta.
+#let _disegno(file, et, testo, formule, larghezza, colonna: false, spazio: none) = {
+  let sotto = {
+    if _pieno(et) or _pieno(testo) { block(above: 0.7em, text(size: 9.5pt, fill: luma(80))[#if _pieno(et) [*#_t(et)* ]#_t(testo)]) }
+    for f in formule { _formula(f) }
+  }
+  // Il blocco vuoto davanti fa contare anche lo spazio tra il disegno e quello che lo segue.
+  let hs = if _pieno(et) or _pieno(testo) or formule.len() > 0 { measure(block(width: larghezza, { block(below: 0pt); sotto })).height } else { 0pt }
+  if file == none {
+    let d = align(center, { block(inset: 8pt, stroke: (paint: red, dash: "dashed"))[Disegno non recuperato: vedi gli appunti originali]; sotto })
+    return (d, measure(block(width: larghezza, d)).height)
+  }
+  let m = measure(image(file))
+  let q = calc.min((if colonna { 1 } else { 0.62 }) * larghezza / m.width, (if colonna { 6cm } else { 4.5cm }) * (0.5 + 0.5 * _k()) / m.height)
+  if spazio != none {
+    // Con lo spazio esatto la soglia è un po' più bassa: se la stima bastava, basta anche lo spazio vero.
+    let (libero, esatto) = spazio
+    let t = libero - hs - 4pt
+    if m.height * q > t and t >= calc.max(RESTRINGI * m.height * q, 2cm) - (if esatto { 3pt } else { 0pt }) { q = t / m.height }
+  }
+  (align(center, { block(below: 0pt, image(file, width: m.width * q)); sotto }), m.height * q + hs)
+}
+#let b-disegno(file, et, testo, formule) = { _vani.step(); context {
+  let id = _vani.get().first()
+  let spazio = _libero(id, 1.3em)
+  _vano(id)
+  _bl(1.3em, 1.3em, width: 100%, breakable: false, { _vano(id, dentro: true); layout(s => _disegno(file, et, testo, formule, s.width, spazio: spazio).first()) })
+} }
 // Disegno a lato del testo a cui è collegato, dalla stessa parte che ha negli appunti.
-#let b-affianca(lato, quota, disegno, testo) = block(width: 100%, above: 1.2em, below: 1.2em, layout(s => {
-  let (spazio, w) = (14pt, quota * s.width)
-  let d = { _in-colonna.update(true); disegno; _in-colonna.update(false) }
-  let resto = s.width - w - spazio
-  let alto = measure(block(width: resto, testo)).height
-  // Il gruppo resta intero solo se il testo non è molto più alto del disegno: altrimenti il testo continua sul foglio
-  // dopo e il disegno resta in alto. Un vuoto a fine foglio può nascere solo da un disegno che non ci sta.
-  let corto = alto <= measure(block(width: w, d)).height + 1.5cm
-  let celle = if lato == "sinistra" { ((w, d), (resto, testo)) } else { ((resto, testo), (w, d)) }
-  block(breakable: not corto, grid(columns: celle.map(c => c.first()), column-gutter: spazio,
-    align: left + (if corto { horizon } else { top }), ..celle.map(c => c.last())))
-}))
+// `disegno`: gli argomenti di b-disegno, oppure un contenuto già pronto.
+#let b-affianca(lato, quota, disegno, testo) = { _vani.step(); context {
+  let id = _vani.get().first()
+  let spazio-libero = _libero(id, 1.2em)
+  let libero = if spazio-libero == none { none } else { spazio-libero.first() }
+  _vano(id)
+  _bl(1.2em, 1.2em, width: 100%, { _vano(id, dentro: true); layout(s => {
+    let (spazio, w) = (14pt, quota * s.width)
+    let (d, hd) = if type(disegno) == array { _disegno(..disegno, w, colonna: true, spazio: spazio-libero) } else { (disegno, measure(block(width: w, disegno)).height) }
+    let resto = s.width - w - spazio
+    let alto = measure(block(width: resto, testo)).height
+    // Il gruppo resta intero solo se il testo non è molto più alto del disegno: altrimenti il testo continua sul foglio
+    // dopo e il disegno resta in alto. Lo stesso se il gruppo intero non ci sta ma il disegno sì: niente vuoti a fine foglio.
+    let corto = alto <= hd + 1.5cm and (libero == none or calc.max(alto, hd) <= libero or hd > libero)
+    let celle = if lato == "sinistra" { ((w, d), (resto, testo)) } else { ((resto, testo), (w, d)) }
+    block(breakable: not corto, grid(columns: celle.map(c => c.first()), column-gutter: spazio,
+      align: left + (if corto { horizon } else { top }), ..celle.map(c => c.last())))
+  }) })
+} }
 #let b-grezzo(r) = block(width: 100%, inset: 8pt, stroke: (paint: red, thickness: 0.6pt, dash: "dashed"))[
   #text(size: 9pt, weight: "bold", fill: red)[Da rivedere a mano: contenuto non convertito] #parbreak() #text(size: 9pt, raw(r.text.trim()))]
 """
 MARCATORE_CORPO = "// --- FINE INTESTAZIONE ---\n"
+
+# Livelli di compattezza di una pagina: fattore degli spazi verticali (l'altezza massima dei disegni scende della metà
+# di quanto scendono gli spazi). Il testo e le formule non cambiano mai dimensione. Si usa il primo livello con cui la
+# pagina degli appunti occupa il minor numero di fogli.
+COMPATTEZZA = (1.0, 0.8, 0.6)
+
+
+def regole_compattezza(livello):
+    """Righe Typst che fissano la compattezza per il resto del documento (fino alla pagina dopo)."""
+    k = COMPATTEZZA[livello]
+    return (f"#set par(spacing: {0.75 * k:.4f}em)\n"
+            f"#show math.equation.where(block: true): set block(above: {0.9 * k:.3f}em, below: {0.9 * k:.3f}em)\n"
+            f"#show heading.where(level: 2): set block(above: {1.4 * k:.3f}em, below: {0.8 * k:.3f}em)\n")
 
 
 def compila(cartella, nome_typ):

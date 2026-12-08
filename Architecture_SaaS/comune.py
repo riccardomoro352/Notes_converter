@@ -33,7 +33,7 @@ CODICI_RITENTABILI = {408, 429, 500, 502, 503, 504}
 
 # Ragionamento per fase ("MINIMAL", "LOW", "MEDIUM", "HIGH"); se assente, default del modello.
 # I token di ragionamento si pagano come output: il riepilogo dei costi mostra quanto pesano.
-THINKING = {}
+THINKING = {"riparazione": "LOW"}  # correggere la sintassi di un blocco non richiede un ragionamento lungo
 
 log = logging.getLogger("notes_converter")
 client = genai.Client(

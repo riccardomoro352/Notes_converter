@@ -55,7 +55,7 @@ from documento import Blocco, normalizza_blocco, note_scollegate, parole_mancant
 from memoria_regole import MemoriaRegole, carica_regole
 from memoria_riparazioni import MemoriaRiparazioni
 from trainer_memoria import conta_log_da_processare, consolida_regole, estrai_regole
-from typst_utils import INTESTAZIONE, MARCATORE_CORPO, compila, messaggio_errore
+from typst_utils import COMPATTEZZA, INTESTAZIONE, MARCATORE_CORPO, compila, messaggio_errore, regole_compattezza
 
 # ==========================================
 # CONFIGURAZIONE
@@ -203,6 +203,7 @@ class Pagina:
     grezzi: list = field(default_factory=list)     # blocchi irrecuperabili, stampati senza interpretarli
     testo_mathpix: str = ""
     numero_originale: str = ""  # numero di pagina scritto sugli appunti
+    compattezza: int = 0        # livello di COMPATTEZZA scelto da compatta_pagina
 
     @property
     def nome(self):
@@ -213,11 +214,13 @@ class Pagina:
         return f"[pag {self.num}]"
 
     def parametri(self):
-        """Intestazione del foglio con il riferimento alla pagina degli appunti originali."""
+        """Intestazione del foglio con il riferimento alla pagina degli appunti originali, e compattezza della pagina."""
         if not self.numero_originale:
-            return "#set page(header: none)\n"
-        return (f'#set page(header: align(right, text(size: 8pt, fill: luma(130))'
-                f'[Appunti originali · p. {self.numero_originale}]))\n')
+            testa = "#set page(header: none)\n"
+        else:
+            testa = (f'#set page(header: align(right, text(size: 8pt, fill: luma(130))'
+                     f'[Appunti originali · p. {self.numero_originale}]))\n')
+        return testa + regole_compattezza(self.compattezza)
 
     def prefisso(self):
         return INTESTAZIONE + self.parametri() + MARCATORE_CORPO
@@ -441,6 +444,34 @@ def compila_pagina(pagina):
     return compila(pagina.cartella, f"{pagina.nome}.typ")
 
 
+def fogli_pagina(pagina):
+    with pymupdf.open(pagina.cartella / f"{pagina.nome}.pdf") as pdf:
+        return pdf.page_count
+
+
+def compatta_pagina(pagina):
+    """Una pagina di appunti dovrebbe restare un foglio: si stringono gli spazi verticali (e i disegni) solo quanto basta.
+
+    Si prova un livello di COMPATTEZZA alla volta e si tiene il primo che dà il minor numero di fogli. Il testo e le
+    formule non cambiano dimensione; se nessun livello fa risparmiare un foglio, la pagina resta com'era.
+    """
+    fogli = []
+    for livello in range(len(COMPATTEZZA)):
+        pagina.compattezza = livello
+        ok, output = compila_pagina(pagina)
+        if not ok or (livello and "converge" in output):  # un livello che non si stabilizza non si usa
+            fogli.append(float("inf"))
+            continue
+        fogli.append(fogli_pagina(pagina))
+        if fogli[-1] == 1:
+            break
+    pagina.compattezza = fogli.index(min(fogli))
+    if pagina.compattezza != len(fogli) - 1:
+        compila_pagina(pagina)  # il PDF della pagina corrisponde al livello scelto
+    if pagina.compattezza:
+        log.info(f"   {pagina.tag} 📐 Compattezza {pagina.compattezza}: {fogli[0]} → {fogli[pagina.compattezza]} fogli.")
+
+
 def errore_blocco(pagina, blocco):
     """Compila un blocco da solo: '' se funziona, altrimenti l'errore di Typst."""
     nome = f"prova_{pagina.num}.typ"
@@ -643,6 +674,7 @@ def elabora_pagina(pagina):
             return False
         if USA_CONTROLLO_VISIVO:
             rivedi_pagina(pagina, img)
+        compatta_pagina(pagina)
         (pagina.cartella / f"{pagina.nome}.json").write_text(
             json.dumps([b.model_dump() for b in pagina.blocchi], indent=1, ensure_ascii=False), encoding="utf-8")
         return True

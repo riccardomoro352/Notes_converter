@@ -70,6 +70,8 @@ def _matematica(codice):
     codice = "".join(p if i % 2 else _RX_ARGOMENTO.sub(r"\1 ", p) for i, p in enumerate(pezzi))
     codice = normalizza_corpo(codice).replace("`", "'").replace("//", r"\/\/")
     codice = re.sub(r"#(rosso|blu|verde)\[\$(.*?)\$\]", r"\1(\2)", codice)
+    # `#blu(Delta)` dentro una formula leggerebbe l'argomento come codice (Delta sconosciuto): senza # resta matematica.
+    codice = re.sub(r"#(rosso|blu|verde)\(", r"\1(", codice)
     return re.sub(r'#(rosso|blu|verde)\["([^"]*)"\]', r'\1("\2")', codice)
 
 
@@ -325,6 +327,13 @@ def rendi_blocco(b, grafici, grezzo=False):
 
 
 MAX_LARGHEZZA_AFFIANCO = 0.6  # un disegno più largo (in frazione della pagina) non può avere testo di fianco
+MAX_RISULTATI_AFFIANCATI = 3  # risultati consecutivi che possono stare sulla stessa riga
+
+
+def _argomenti(codice, comando):
+    """Argomenti di una chiamata `#comando(...)` scritta da rendi_blocco ('' se il codice è altro, es. un blocco grezzo)."""
+    testa = f"#{comando}("
+    return codice[len(testa):-1] if codice.startswith(testa) and codice.endswith(")") else ""
 
 
 def rendi_blocchi(blocchi, riquadri, rendi):
@@ -341,6 +350,18 @@ def rendi_blocchi(blocchi, riquadri, rendi):
     while i < len(resto):
         b, n = resto[i]
         if not n or n in fatti:
+            # Risultati consecutivi: il template li mette sulla stessa riga se ci stanno.
+            fila = []
+            while i + len(fila) < len(resto) and len(fila) < MAX_RISULTATI_AFFIANCATI:
+                x, m = resto[i + len(fila)]
+                argomenti = _argomenti(rendi(x), "b-risultato") if x.tipo == "risultato" and (not m or m in fatti) else ""
+                if not argomenti:
+                    break
+                fila.append(argomenti)
+            if len(fila) > 1:
+                parti.append("#b-risultati(" + ", ".join(f"({a})" for a in fila) + ")")
+                i += len(fila)
+                continue
             parti.append(rendi(b))
             i += 1
             continue
@@ -352,8 +373,11 @@ def rendi_blocchi(blocchi, riquadri, rendi):
             j += 1
         centro, larghezza = riquadri[n]
         testo = "\n\n".join(rendi(x) for x, _ in resto[i:fine + 1])
+        disegno = rendi(disegni[n])
+        argomenti = _argomenti(disegno, "b-disegno")  # passati come dati: il template sceglie la misura del disegno
+        disegno = f"({argomenti})" if argomenti else f"[\n{disegno}\n]"
         parti.append(f'#b-affianca("{"sinistra" if centro < 0.5 else "destra"}", {min(0.45, max(0.2, larghezza * 1.1)):.3f}, '
-                     f"[\n{rendi(disegni[n])}\n], [\n{testo}\n])")
+                     f"{disegno}, [\n{testo}\n])")
         fatti.add(n)
         i = fine + 1
     return "\n\n".join(parti)

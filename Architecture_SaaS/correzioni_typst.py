@@ -52,6 +52,13 @@ _LATEX_A_TYPST = {
     **{g: g for g in GRECHE},
 }
 
+# Nomi che Typst non conosce e che Gemini scrive per abitudine LaTeX, anche senza `\`.
+_NOMI_LATEX = {
+    "diff": "partial", "oint": "integral.cont", "varepsilon": "epsilon", "varphi": "phi", "vartheta": "theta.alt",
+    "circ": "compose", "gtrless": "gt.lt", "leq": "lt.eq", "geq": "gt.eq", "lteq": "lt.eq", "gteq": "gt.eq",
+    "neq": "eq.not",
+}
+
 # (pattern, sostituzione, descrizione leggibile per il trainer)
 _SOSTITUZIONI = [
     # (?![A-Za-z]) e non \b: deve convertire anche \partial_t, \omega_k, \alpha1...
@@ -61,8 +68,10 @@ _SOSTITUZIONI = [
      "-> equivalenti Typst"),
     (re.compile(r"\bplanck\.reduce\b"), "planck", "planck.reduce -> planck"),
     (re.compile(r"(?<![\w.])hbar\b"), "planck", "hbar -> planck"),
-    (re.compile(r"(?<![\w.])diff\b"), "partial", "diff -> partial"),
-    (re.compile(r"(?<![\w.])oint\b"), "integral.cont", "oint -> integral.cont"),
+    # Nomi LaTeX scritti senza `\`: in Typst non esistono. Il confine destro non è \b, che non scatta davanti
+    # a `_`: `diff_mu` e `oint_(C)` devono essere corretti.
+    (re.compile(r"(?<![\w.])(" + "|".join(_NOMI_LATEX) + r")(?![A-Za-z0-9.])"), lambda m: _NOMI_LATEX[m.group(1)],
+     "nomi LaTeX senza \\ (diff, oint, varepsilon, varphi, circ, leq, geq, neq, gtrless...) -> equivalenti Typst"),
     (re.compile(r"\barrow\.b\.zigzag\b"), "↯", "arrow.b.zigzag -> ↯"),
     (re.compile(r'\boperatorname\(\s*([A-Za-z]+)\s*\)'), r'op("\1")', 'operatorname(X) -> op("X")'),
     (re.compile(r"\boperatorname\("), "op(", "operatorname( -> op("),

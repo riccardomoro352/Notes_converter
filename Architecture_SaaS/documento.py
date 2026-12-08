@@ -36,6 +36,7 @@ class Blocco(BaseModel):
     tabella: list[list[str]]   # solo tipo "tabella": righe di celle
     disegno: int               # solo tipo "disegno": numero del disegno, altrimenti 0
     accanto_a: int             # numero del disegno che negli appunti sta di fianco a questo blocco, altrimenti 0
+    a_destra: bool             # negli appunti sta a destra del blocco precedente, alla stessa altezza
 
     def vuoto(self):
         return not (self.testo.strip() or any(f.strip() for f in self.formule) or self.disegno
@@ -65,7 +66,28 @@ _RX_ARGOMENTO = re.compile(
 _RX_STRINGA = re.compile(r'("[^"]*")')
 
 
+# Comandi LaTeX scritti da Gemini con la barra (\rosso, \beta, \frac, \tau, \nabla): nel JSON \r \b \f \t \n sono
+# caratteri di controllo, e la prima lettera del nome sparisce (es. "\rosso(" arriva come ritorno-carrello + "osso(").
+# \r \b \f non compaiono mai in testo vero: si ripristina sempre la lettera. Tab e a capo invece sono legittimi (una
+# formula su più righe), quindi solo davanti a nomi noti.
+_RX_ESCAPE_JSON = re.compile(r"\r(?=[A-Za-z])|\x08(?=[A-Za-z])|\x0c(?=[A-Za-z])"
+                             r"|\t(?=(?:au|heta|imes|ilde|riangle)\b)|\n(?=(?:abla|eq|otin|eg)\b)")
+_LETTERA_ESCAPE = {"\r": "r", "\x08": "b", "\x0c": "f", "\t": "t", "\n": "n"}
+
+
+def _escape_json(t):
+    return _RX_ESCAPE_JSON.sub(lambda m: _LETTERA_ESCAPE[m.group(0)], t)
+
+
+def _frecce_lunghe(t):
+    """`--->` e `===>` sono una freccia sola: in Typst diventerebbero un segno meno (o =) seguito dalla freccia."""
+    t = re.sub(r"-{3,}>", "-->", t)
+    t = re.sub(r"={3,}>", "==>", t)
+    return re.sub(r"<-{3,}", "<--", t)
+
+
 def _matematica(codice):
+    codice = _frecce_lunghe(codice)
     pezzi = _RX_STRINGA.split(codice)  # le parole tra virgolette non si toccano
     codice = "".join(p if i % 2 else _RX_ARGOMENTO.sub(r"\1 ", p) for i, p in enumerate(pezzi))
     codice = normalizza_corpo(codice).replace("`", "'").replace("//", r"\/\/")
@@ -80,13 +102,13 @@ def _prosa(testo):
     # // e /* sarebbero commenti Typst: testo perso.
     testo = testo.replace("/*", "\\/\\*").replace("*/", "\\*\\/").replace("//", "\\/\\/")
     testo = re.sub(r"#(?:set|show|import|include)\b(?:[^()$\n]*\([^()]*\))?", "", testo)  # lo stile non si decide qui
-    testo = _RX_FRECCE.sub(lambda m: _FRECCE[m.group(0)], testo)
+    testo = _RX_FRECCE.sub(lambda m: _FRECCE[m.group(0)], _frecce_lunghe(testo))
     return re.sub(r'#(rosso|blu|verde)\["([^"]*)"\]', r"#\1[\2]", testo)
 
 
 def normalizza_testo(testo):
     """Prosa con formule in linea: le correzioni matematiche valgono solo dentro $...$."""
-    pezzi = _RX_FORMULA.split(re.sub(r"\s*\n\s*", " ", testo).strip())
+    pezzi = _RX_FORMULA.split(re.sub(r"\s*\n\s*", " ", _escape_json(testo)).strip())
     testo = "".join(_matematica(p) if i % 2 else _prosa(p) for i, p in enumerate(pezzi))
     # A inizio riga = - + / e "1." diventerebbero titoli o elenchi.
     return re.sub(r"^(?:([=+/-])(?=\s|=)|(\d+)\.(?=\s))",
@@ -114,7 +136,7 @@ def _a_capo(codice):
 
 
 def normalizza_formula(formula):
-    return _matematica(_a_capo(formula.strip().removeprefix("$").removesuffix("$").strip()))
+    return _matematica(_a_capo(_escape_json(formula).strip().removeprefix("$").removesuffix("$").strip()))
 
 
 def normalizza_blocco(b):
@@ -123,7 +145,8 @@ def normalizza_blocco(b):
                   note_formula=[n for n in note if n.testo or n.segno != "freccia"], cornice=b.cornice,
                   formule=[f for f in map(normalizza_formula, b.formule) if f],
                   tabella=[[normalizza_testo(c) for c in r] for r in b.tabella], disegno=b.disegno,
-                  accanto_a=0 if b.tipo == "disegno" else b.accanto_a)
+                  accanto_a=0 if b.tipo == "disegno" else b.accanto_a,
+                  a_destra=b.a_destra and b.tipo in AFFIANCABILI)
 
 
 # ==========================================
@@ -328,12 +351,18 @@ def rendi_blocco(b, grafici, grezzo=False):
 
 MAX_LARGHEZZA_AFFIANCO = 0.6  # un disegno più largo (in frazione della pagina) non può avere testo di fianco
 MAX_RISULTATI_AFFIANCATI = 3  # risultati consecutivi che possono stare sulla stessa riga
+# Blocchi che possono stare a destra di un altro (a_destra): il template li mette sulla stessa riga se ci stanno.
+AFFIANCABILI = ("paragrafo", "punto", "formula", "risultato", "nota", "definizione")
+MAX_FILA = 4
 
 
 def _argomenti(codice, comando):
-    """Argomenti di una chiamata `#comando(...)` scritta da rendi_blocco ('' se il codice è altro, es. un blocco grezzo)."""
+    """Argomenti di una chiamata `#comando(...)` scritta da rendi_blocco ('' se il codice è altro, es. un blocco grezzo
+    o seguito da note sciolte)."""
     testa = f"#{comando}("
-    return codice[len(testa):-1] if codice.startswith(testa) and codice.endswith(")") else ""
+    if not (codice.startswith(testa) and codice.endswith(")")) or "\n\n#" in codice:
+        return ""
+    return codice[len(testa):-1]
 
 
 def rendi_blocchi(blocchi, riquadri, rendi):
@@ -350,6 +379,18 @@ def rendi_blocchi(blocchi, riquadri, rendi):
     while i < len(resto):
         b, n = resto[i]
         if not n or n in fatti:
+            # Blocchi scritti uno a destra dell'altro: sulla stessa riga, se ci stanno.
+            fila = [b] if b.tipo in AFFIANCABILI else []
+            while fila and i + len(fila) < len(resto) and len(fila) < MAX_FILA:
+                x, m = resto[i + len(fila)]
+                if not (x.a_destra and x.tipo in AFFIANCABILI and (not m or m in fatti)):
+                    break
+                fila.append(x)
+            argomenti = [(x.tipo, _argomenti(rendi(x), "b-" + x.tipo)) for x in fila]
+            if len(fila) > 1 and all(a for _, a in argomenti):
+                parti.append("#b-fila(" + ", ".join(f'("{t}", ({a},))' for t, a in argomenti) + ")")
+                i += len(fila)
+                continue
             # Risultati consecutivi: il template li mette sulla stessa riga se ci stanno.
             fila = []
             while i + len(fila) < len(resto) and len(fila) < MAX_RISULTATI_AFFIANCATI:
@@ -393,8 +434,32 @@ def _comando(b, et, testo, formule, grafici):
         return f"#b-disegno({file}, {et}, {testo}, {formule})"
     if b.tipo == "risultato":
         return f'#b-risultato({et}, {testo}, {formule}, "{"nero" if b.cornice == "nessuna" else b.cornice}")'
+    if b.tipo == "titolo":
+        return f'#b-titolo({et}, {testo}, {formule}, breve: "{titolo_breve(b.testo)}")'
     tipo = "paragrafo" if b.tipo == "tabella" else b.tipo
     return f"#b-{tipo}({et}, {testo}, {formule})"
+
+
+MAX_TITOLO_BREVE = 40
+# Parole corte che non sono sigle (in un titolo tutto maiuscolo vanno in minuscolo).
+_PAROLINE = set("A AD AL ALL CON DA DAI DAL DEI DEL DI E ED GLI I IL IN LA LE LO NEI NEL PER SU SUI SUL TRA UN UNO "
+                "AND AS AT BY FOR OF ON OR THE TO".split())
+
+
+def titolo_breve(titolo):
+    """Titolo di un capitolo per l'intestazione: senza formule né comandi, in minuscolo con l'iniziale maiuscola
+    (le sigle restano maiuscole), al massimo MAX_TITOLO_BREVE caratteri. Es. "RELATIVISTIC MQ" -> "Relativistic MQ"."""
+    t = re.sub(r"#\w+\[([^\]]*)\]", r"\1", titolo)               # #rosso[x] -> x
+    t = re.sub(r"\$([^$]*)\$", r"\1", t)
+    t = " ".join(re.sub(r'[\\"#\[\]{}`]', "", t).split())
+    if t.isupper():
+        def parola(i, p):
+            lettere = re.sub(r"[^A-Za-zÀ-ÿ]", "", p)
+            if p.startswith("(") or (lettere and len(lettere) <= 3 and lettere not in _PAROLINE):
+                return p                                         # sigle: E.M., MQ, QED, (CCR)
+            return p.capitalize() if i == 0 else p.lower()
+        t = " ".join(parola(i, p) for i, p in enumerate(t.split()))
+    return t if len(t) <= MAX_TITOLO_BREVE else t[:MAX_TITOLO_BREVE - 1].rstrip() + "…"
 
 
 # ==========================================

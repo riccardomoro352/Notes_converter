@@ -39,11 +39,15 @@ H. DISEGNI A LATO: se nella foto un disegno sta di fianco a del testo, nel rende
 I. COLORI: confronta foto e render una riga alla volta, simbolo per simbolo. Ogni scritta rossa, blu o verde nella foto
    deve esserlo anche nel render, e viceversa. Un colore perso è un difetto da correggere, anche su un solo simbolo.
 
+J. FIANCO A FIANCO: blocchi che nella foto stanno sulla stessa fascia orizzontale (formula e risultato, formula e
+   commento) e nel render stanno uno sotto l'altro: sostituisci il blocco di destra cambiando solo `a_destra` = true.
+   Matrici con elementi nella cella sbagliata e graffe dal lato sbagliato (cases / rcases) sono difetti.
+
 In `modifiche` metti SOLO i blocchi da cambiare (lista vuota se va tutto bene):
 - azione "sostituisci": `blocco` rimpiazza per intero il blocco `indice`, quindi riportane anche le parti giuste;
 - azione "inserisci_dopo": `blocco` contiene il contenuto mancante e va dopo il blocco `indice` (-1 = in cima).
 I blocchi di tipo "disegno" non si inseriscono e non cambiano numero. Nessun blocco può essere eliminato.
 Campi dei blocchi: tipo, etichetta, testo (formule in linea tra $...$), formule (Typst, senza $),
-note_formula, cornice, tabella, disegno, accanto_a;
+note_formula, cornice, tabella, disegno, accanto_a, a_destra;
 quelli che non servono restano vuoti. Nelle formule: rosso(...), blu(...), verde(...), ket, bra, braket,
-valutato(espressione, condizione), annota(n, pezzo). Vietato ogni comando di layout.
+valutato(espressione, condizione), annota(n, pezzo), slash(x), rcases(...). Vietato ogni comando di layout.

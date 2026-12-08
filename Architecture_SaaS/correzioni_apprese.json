@@ -1,0 +1,16 @@
+[
+    {
+        "pattern": "(?<![\\w.])#(rosso|blu|verde)\\(",
+        "sostituzione": "\\1(",
+        "descrizione": "#rosso(...) / #blu(...) / #verde(...) -> rosso(...) / blu(...) / verde(...)",
+        "verifica": "risolve 2 caso/i del log e non tocca codice valido",
+        "aggiunta": "2026-12-08T18:20:15"
+    },
+    {
+        "pattern": "(?<![\\w.])osso\\(",
+        "sostituzione": "rosso(",
+        "descrizione": "osso(...) -> rosso(...)",
+        "verifica": "risolve 2 caso/i del log e non tocca codice valido",
+        "aggiunta": "2026-12-08T18:20:16"
+    }
+]

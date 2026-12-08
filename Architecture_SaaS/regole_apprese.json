@@ -9,7 +9,7 @@
             "\\underbrace",
             "\\overbrace"
         ],
-        "generale": false,
+        "generale": true,
         "creata": "2026-11-27T00:00:00"
     },
     {
@@ -19,7 +19,7 @@
             "vec(",
             "arrow("
         ],
-        "generale": false,
+        "generale": true,
         "creata": "2026-11-27T00:00:00"
     },
     {
@@ -62,7 +62,27 @@
             "delim",
             "\\left\\{"
         ],
-        "generale": false,
+        "generale": true,
         "creata": "2026-11-27T00:00:00"
+    },
+    {
+        "testo": "Nelle formule matematiche non usare la funzione `eval(...)`: per indicare la valutazione di un'espressione in un punto o con una condizione usa la funzione predefinita `valutato(espressione, condizione)` oppure `lr([...])_(condizione)`.",
+        "parole_chiave": [
+            "eval(",
+            "unknown variable: eval",
+            "valutato("
+        ],
+        "generale": false,
+        "creata": "2026-12-08T18:20:16"
+    },
+    {
+        "testo": "In Typst il comando `overset` non esiste: per posizionare simboli o annotazioni sopra una relazione o un operatore (es. sull'uguale), usa `limits(=)^(annotazione)` oppure `attach(=, t: annotazione)`.",
+        "parole_chiave": [
+            "overset(",
+            "\\overset",
+            "unknown variable: overset"
+        ],
+        "generale": false,
+        "creata": "2026-12-08T18:20:16"
     }
 ]

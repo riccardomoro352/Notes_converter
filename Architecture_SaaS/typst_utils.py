@@ -1,7 +1,9 @@
 """Template della dispensa, compilazione Typst e lettura dei suoi errori (nessuna dipendenza da API o .env)."""
 
+import json
 import re
 import subprocess
+from pathlib import Path
 
 # Layout fisso di ogni pagina. Il corpo generato contiene solo chiamate ai comandi #b-...: i testi arrivano
 # come dati (blocchi raw) e vengono valutati qui dentro, dove i comandi di posizionamento sono neutralizzati.
@@ -42,11 +44,14 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let colore-titoli = rgb("1f4e79")
 #show heading: set text(fill: colore-titoli)
 #show heading.where(level: 1): set text(size: 15pt)
+// La fonte di un titolo (es. "(Peskin chap. 4)") viaggia come `supplement`: si vede a destra del titolo ma non
+// finisce nei segnalibri del PDF, che riportano solo il titolo.
+#let _fonte(it) = if type(it.supplement) == content { [#h(1fr)#text(size: 9.5pt, weight: "regular", fill: luma(110), it.supplement)] }
 #show heading.where(level: 1): it => _bl(1.6em, 1em,
   width: 100%, sticky: true,
-  stroke: (bottom: 0.7pt + colore-titoli), inset: (bottom: 0.35em), it.body)
+  stroke: (bottom: 0.7pt + colore-titoli), inset: (bottom: 0.35em), [#it.body#_fonte(it)])
 #show heading.where(level: 2): set text(size: 12.5pt)
-#show heading.where(level: 2): set block(above: 1.4em, below: 0.8em)
+#show heading.where(level: 2): it => _bl(1.4em, 0.8em, width: 100%, sticky: true, [#it.body#_fonte(it)])
 
 // Cosa si può usare dentro i testi: colori, Dirac, valutato. I comandi di layout lasciano solo il contenuto.
 #let _pos(a) = a.pos().filter(x => type(x) in (content, str))
@@ -59,6 +64,9 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   rosso: _colore(rgb("c0392b")), blu: _colore(rgb("1f5fbf")), verde: _colore(rgb("138d75")),
   ket: psi => $|#psi ⟩$, bra: psi => $⟨ #psi|$, braket: (psi, phi) => $⟨ #psi | #phi ⟩$,
   valutato: (e, ..c) => $lr(#e mid(|))_(#c.pos().join[, ])$,
+  // Barra di Feynman (∂̸, p̸) e graffa a destra di un sistema.
+  slash: x => math.cancel(x, length: 90%, stroke: 0.6pt, angle: 20deg),
+  rcases: (..r) => math.cases(reverse: true, ..r),
   evidenza: (..e) => math.display(e.pos().join[, ]), senza: (..e) => e.pos().join[, ], annota: (n, ..e) => e.pos().join[, ], riga: _ => [],
   grid: _solo, table: _solo, stack: _solo, columns: _solo, place: _solo, move: _solo, rotate: _solo,
   scale: _solo, pad: _solo, align: _solo, block: _solo, hide: _solo, figure: _solo, page: _solo,
@@ -279,12 +287,19 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let _corpo(testo, formule) = { if _pieno(testo) { _t(testo) }; for f in formule { _formula(f) } }
 #let _riquadro(nome, colore, sfondo, et, testo, formule, ..a) = _bl(1.2em, 1.2em,
   width: 100%, inset: (x: 10pt, y: 8pt), radius: 2pt, breakable: true,
-  fill: sfondo, stroke: (left: 2.5pt + colore), ..a)[
-  #text(size: 9pt, weight: "bold", fill: colore)[#nome#if _pieno(et) [ · #_t(et)]] #parbreak() #_corpo(testo, formule)]
+  fill: sfondo, stroke: (left: 2.5pt + colore), ..a, {
+  // Senza nome (le note) l'intestazione compare solo se c'è l'etichetta.
+  let testa = (if nome != none { (nome,) } else { () }) + (if _pieno(et) { (_t(et),) } else { () })
+  if testa.len() > 0 { text(size: 9pt, weight: "bold", fill: colore, testa.join[ · ]); parbreak() }
+  _corpo(testo, formule) })
 
 // I blocchi: l'unico modo in cui un contenuto può comparire nella pagina.
-#let b-titolo(et, testo, formule) = { heading(level: 1)[#_t(testo)#if _pieno(et) [#h(1fr)#text(size: 9.5pt, weight: "regular", fill: luma(110), _t(et))]]; for f in formule { _formula(f) } }
-#let b-sottotitolo(et, testo, formule) = { heading(level: 2)[#_t(testo)#if _pieno(et) [#h(1fr)#text(size: 9.5pt, weight: "regular", fill: luma(110), _t(et))]]; for f in formule { _formula(f) } }
+// Segnalibro del PDF senza nulla di visibile.
+#let _segnalibro(t, livello: 1) = place(hide(heading(level: livello, outlined: false, bookmarked: true, supplement: none, t)))
+// Ogni titolo lascia una voce per l'indice e l'intestazione: livello, titolo, fonte, titolo breve.
+#let _voce(livello, testo, nota: none, breve: "") = [#metadata((livello: livello, titolo: testo, nota: nota, breve: breve))<voce>]
+#let b-titolo(et, testo, formule, breve: "") = { _voce(1, testo, nota: et, breve: breve); heading(level: 1, supplement: if _pieno(et) { _t(et) } else { none }, _t(testo)); for f in formule { _formula(f) } }
+#let b-sottotitolo(et, testo, formule) = { _voce(2, testo, nota: et); heading(level: 2, supplement: if _pieno(et) { _t(et) } else { none }, _t(testo)); for f in formule { _formula(f) } }
 #let b-paragrafo(et, testo, formule) = block(width: 100%)[#if _pieno(et) [*#_t(et)* ]#_corpo(testo, formule)]
 #let b-formula(et, testo, formule) = b-paragrafo(et, testo, formule)
 #let b-punto(et, testo, formule) = _bl(0.9em, 0.9em, width: 100%, grid(
@@ -315,6 +330,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   pezzi.fold(0pt, calc.max) + 1pt + 24pt
 }
 #let _ris(et, testo, formule, colore, W) = {
+  if _pieno(et) { _voce(3, et); _segnalibro(_t(et), livello: 3) }
   let c = _cornici.at(colore)
   let (by, vuoto) = (9pt, 12pt)
   let largo = calc.min(_cornice-larga(testo, formule), W)
@@ -352,7 +368,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
     grid(columns: celle, column-gutter: vuoto, align: center + horizon, ..r.zip(celle).map(((x, w)) => _ris(..x, w)))
   }
 }))
-#let b-nota(et, testo, formule) = { set text(size: 10pt); _riquadro("Nota", luma(110), luma(246), et, testo, formule) }
+#let b-nota(et, testo, formule) = { set text(size: 10pt); _riquadro(none, luma(110), luma(246), et, testo, formule) }
 #let b-tabella(n, celle, et, testo, formule) = { _corpo(testo, formule); _bl(1.2em, 1.2em, width: 100%, align(center, {
   if _pieno(et) [*#_t(et)* #parbreak()]
   table(columns: n, inset: 6pt, stroke: 0.5pt + luma(160), align: center + horizon, ..celle.map(_t)) })) }
@@ -407,10 +423,165 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
       align: left + (if corto { horizon } else { top }), ..celle.map(c => c.last())))
   }) })
 } }
+// Blocchi scritti uno a destra dell'altro negli appunti: sulla stessa riga se ci stanno, altrimenti uno sotto l'altro.
+// Formule e risultati hanno la loro larghezza naturale (non vanno mai a capo per stare nella riga); i blocchi con del
+// testo si dividono lo spazio che resta, ma solo se gliene resta abbastanza.
+#let _blocchi-fila = (paragrafo: b-paragrafo, punto: b-punto, formula: b-formula, risultato: b-risultato, nota: b-nota,
+  definizione: b-definizione)
+#let _fila-misura(tipo, a) = {
+  if tipo == "risultato" { return (_ris-misure(a.at(0), a.at(1), a.at(2)).at(0), true) }
+  let formule = a.at(2).map(_larga).fold(0pt, calc.max)
+  if tipo == "formula" and not _pieno(a.at(0)) and not _pieno(a.at(1)) { return (formule + 4pt, true) }
+  let rientro = if tipo in ("nota", "definizione") { 24pt } else if tipo == "punto" { 18pt } else { 0pt }
+  (formule + rientro, false)
+}
+#let b-fila(..pezzi) = _bl(0.9em, 0.9em, width: 100%, layout(s => {
+  let p = pezzi.pos()
+  let vuoto = 16pt
+  let mis = p.map(((t, a)) => _fila-misura(t, a)).map(((w, fissa)) => (w: if fissa { w } else { calc.max(w, 0.3 * s.width) }, fissa: fissa))
+  // Se non stanno tutti sulla stessa riga, si va a capo solo dove serve: i primi restano affiancati.
+  let (righe, cur) = ((), ())
+  for i in range(p.len()) {
+    let prova = cur + (i,)
+    if cur.len() > 0 and prova.map(j => mis.at(j).w).sum() + vuoto * (prova.len() - 1) > s.width { righe.push(cur); cur = (i,) }
+    else { cur = prova }
+  }
+  righe.push(cur)
+  let blocco(j) = { let (t, a) = p.at(j); _blocchi-fila.at(t)(..a) }
+  for r in righe {
+    if r.len() == 1 { blocco(r.first()); continue }
+    let minimi = r.map(j => mis.at(j).w)
+    let flessibili = r.filter(j => not mis.at(j).fissa).len()
+    let extra = s.width - vuoto * (r.len() - 1) - minimi.sum()
+    let celle = r.map(j => { let m = mis.at(j); if flessibili == 0 { m.w + extra / r.len() } else if m.fissa { m.w } else { m.w + extra / flessibili } })
+    grid(columns: celle, column-gutter: vuoto, align: horizon, ..r.map(blocco))
+  }
+}))
+
+// Ogni pagina degli appunti comincia su un foglio nuovo, così il documento segue gli appunti pagina per pagina. Se però
+// la pagina precedente non è stata in un foglio solo, si continua subito sotto: niente fine foglio lasciata vuota.
+// La scelta (a-capo) la fa il programma leggendo i segni con `typst query` (vedi fogli_appunti): decisa qui dentro,
+// ogni scelta sposterebbe le pagine dopo e Typst non arriverebbe a un layout stabile.
+// I segni sono blocchi alti zero: restano attaccati al contenuto che li precede (un metadata da solo scivolerebbe
+// dopo il salto pagina).
+#let _segno-appunti(n, fine) = block(height: 0pt, above: 0pt, below: 0pt,
+  context [#metadata((n: n, fine: fine, foglio: here().page()))<pagina-appunti>])
+#let inizio-appunti(n) = _segno-appunti(n, false)
+#let segue-appunti(n, a-capo) = { _segno-appunti(n, true); if a-capo { pagebreak(weak: true) } else { v(1.6em, weak: true) } }
 #let b-grezzo(r) = block(width: 100%, inset: 8pt, stroke: (paint: red, thickness: 0.6pt, dash: "dashed"))[
   #text(size: 9pt, weight: "bold", fill: red)[Da rivedere a mano: contenuto non convertito] #parbreak() #text(size: 9pt, raw(r.text.trim()))]
+
+// --- Documenti di più pagine: copertina, indice, intestazione col capitolo, numeri di pagina ---
+// Stile minimal: copertina centrata, indice a sinistra, solo nero e grigi, Poppins (i caratteri che non ha, come greco e frecce, da DejaVu).
+#let _font-titoli = ("Poppins", "DejaVu Sans")
+#let (_nero, _scuro, _grigio, _chiaro) = (rgb("222222"), rgb("444444"), rgb("777777"), rgb("AAAAAA"))
+// Righe del titolo in copertina: a capo tra le parole, mai una parola corta (≤ 3 lettere) da sola sull'ultima riga.
+#let _a-capo(t, d, maxw) = {
+  let (righe, cur) = ((), "")
+  for p in t.split(" ").filter(x => x != "") {
+    let prova = if cur == "" { p } else { cur + " " + p }
+    if cur == "" or measure(text(size: d, prova)).width <= maxw { cur = prova } else { righe.push(cur); cur = p }
+  }
+  if cur != "" { righe.push(cur) }
+  righe
+}
+// Meno righe possibile (fino a 3), poi la dimensione più grande tra 58 e 38 pt.
+#let _righe-titolo(t, maxw) = {
+  for n in (1, 2, 3) {
+    for d in range(58, 37, step: -2).map(x => x * 1pt) {
+      let r = _a-capo(t, d, maxw)
+      if r.len() > 1 and r.last().clusters().len() <= 3 { r = _a-capo(t, d, maxw * 0.8) }
+      if r.len() <= n and r.all(x => measure(text(size: d, x)).width <= maxw) { return (r, d) }
+    }
+  }
+  (_a-capo(t, 30pt, maxw), 30pt)
+}
+#let copertina(titolo, autore, anno, sottotitolo: "") = page(header: none, footer: none, margin: 0pt, {
+  set text(font: _font-titoli, weight: 300, fill: _nero, lang: "it", top-edge: "baseline", bottom-edge: "baseline")
+  _segnalibro[Copertina]
+  layout(s => {
+    let (righe, d) = _righe-titolo(titolo, s.width - 48mm)
+    let lh = d * 1.1
+    let y = s.height * 0.38 - (righe.len() - 1) * lh / 2   // linea di base della prima riga
+    for r in righe { place(top + center, dy: y, text(size: d, r)); y += lh }
+    if sottotitolo != "" { place(top + center, dy: y - d * 0.3, text(size: 18pt, style: "italic", fill: _scuro, sottotitolo)); y += 8mm }
+    let yl = y - d * 0.4
+    place(top + center, dy: yl, line(length: 60mm, stroke: 0.5pt + _nero))
+    if autore != "" { place(top + center, dy: yl + 9mm, text(size: 13pt, fill: _grigio)[Appunti di #autore]) }
+    if anno != "" { place(top + center, dy: s.height - 30mm, text(size: 14pt, fill: _grigio)[Anno accademico #anno]) }
+  })
+})
+// Indice: voci prese dai titoli delle pagine; il numero è quello della pagina nel PDF finale, cliccabile.
+// Due capitoli con lo stesso nome si distinguono con la loro fonte, es. "(Rubakov)".
+#let _stile-voce = (
+  (testo: (size: 13pt, weight: 500, fill: _nero), numero: (size: 13pt, weight: 300, fill: _nero), rientro: 0mm, sopra: 7mm),
+  (testo: (size: 10.5pt, weight: 300, fill: _scuro), numero: (size: 10pt, weight: 300, fill: _chiaro), rientro: 0mm, sopra: 2.4mm),
+  (testo: (size: 9.5pt, weight: 300, fill: _grigio), numero: (size: 10pt, weight: 300, fill: _chiaro), rientro: 6mm, sopra: 2mm),
+)
+#let indice() = {
+  _segnalibro[Indice]
+  set text(font: _font-titoli, weight: 300, fill: _nero, lang: "it")
+  set par(justify: false, leading: 0.45em)
+  v(10mm)
+  text(size: 26pt, style: "italic")[Indice]
+  v(-3mm)
+  line(length: 40mm, stroke: 0.5pt + _nero)
+  v(8mm)
+  context {
+    let voci = query(<voce>)
+    let capitoli = voci.filter(m => m.value.livello == 1).map(m => m.value.titolo.text.trim())
+    let righe = voci.map(m => {
+      let v = m.value
+      let st = _stile-voce.at(v.livello - 1)
+      let doppio = v.livello == 1 and capitoli.filter(t => t == v.titolo.text.trim()).len() > 1
+      let titolo = text(..st.testo, { _t(v.titolo); if doppio and v.nota != none and _pieno(v.nota) [ #_t(v.nota)] })
+      (st, str(counter(page).at(m.location()).first()), titolo, m.location())
+    })
+    // Allineato a sinistra: colonna dei numeri (larga quanto il più largo, che tocca il margine), poi i titoli
+    // (rientrati per livello).
+    let colonna = righe.map(((st, n, _, _)) => measure(text(..st.numero, n)).width).fold(0pt, calc.max) + 0.5pt
+    for (i, (st, n, t, dove)) in righe.enumerate() {
+      block(above: if i == 0 { 0pt } else { st.sopra }, below: 0pt, breakable: false, link(dove,
+        grid(columns: (colonna, 1fr), column-gutter: 5mm, align(right, text(..st.numero, n)), pad(left: st.rientro, t))))
+    }
+  }
+}
+// Intestazione: il capitolo in corso, piccolo, in alto a destra. Non c'è dove un capitolo comincia in cima alla pagina.
+#let intestazione-capitolo = context {
+  let p = here().page()
+  let capitoli = query(<voce>).filter(m => m.value.livello == 1)
+  let qui = capitoli.filter(m => m.location().page() == p)
+  if qui.any(m => m.location().position().y < 0.15 * page.height) { return }
+  let prima = capitoli.filter(m => m.location().page() < p)
+  let nomi = ((if prima.len() > 0 { (prima.last(),) } else { () }) + qui).map(m => m.value.breve).filter(x => x != "").dedup()
+  if nomi.len() > 0 { align(right, text(font: _font-titoli, size: 7.5pt, weight: 300, style: "italic", fill: _grigio, nomi.join(" / "))) }
+}
+#let numero-pagina = context align(center, text(font: _font-titoli, size: 8pt, weight: 300, fill: _grigio, counter(page).display()))
 """
 MARCATORE_CORPO = "// --- FINE INTESTAZIONE ---\n"
+CARTELLA_FONT = Path(__file__).resolve().parent / "fonts"  # Poppins e DejaVu: stesso risultato su ogni macchina
+
+def stringa_typst(testo):
+    """Testo come stringa Typst tra virgolette: un dato, mai codice."""
+    testo = " ".join(str(testo).split())  # niente a capo né caratteri di controllo
+    return '"' + testo.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def apertura_documento(titolo, autore, anno, sottotitolo="", con_indice=True):
+    """Copertina e indice in testa al documento.
+
+    La numerazione è quella del PDF finale (copertina = 1, poi l'indice, poi gli appunti): copertina e indice non
+    mostrano il numero, le pagine degli appunti sì, con il capitolo in corso nell'intestazione.
+    """
+    parti = []
+    if str(titolo).strip():  # senza un titolo dato dall'utente niente copertina: non si inventa
+        parti.append(f"#copertina({stringa_typst(titolo)}, {stringa_typst(autore)}, {stringa_typst(anno)}, "
+                     f"sottotitolo: {stringa_typst(sottotitolo)})\n")
+    if con_indice:
+        parti.append("#set page(header: none, footer: none)\n#indice()\n#pagebreak()\n")
+    parti.append("#set page(header: intestazione-capitolo, footer: numero-pagina)\n")
+    return "".join(parti)
+
 
 # Livelli di compattezza di una pagina: fattore degli spazi verticali (l'altezza massima dei disegni scende della metà
 # di quanto scendono gli spazi). Il testo e le formule non cambiano mai dimensione. Si usa il primo livello con cui la
@@ -422,17 +593,37 @@ def regole_compattezza(livello):
     """Righe Typst che fissano la compattezza per il resto del documento (fino alla pagina dopo)."""
     k = COMPATTEZZA[livello]
     return (f"#set par(spacing: {0.75 * k:.4f}em)\n"
-            f"#show math.equation.where(block: true): set block(above: {0.9 * k:.3f}em, below: {0.9 * k:.3f}em)\n"
-            f"#show heading.where(level: 2): set block(above: {1.4 * k:.3f}em, below: {0.8 * k:.3f}em)\n")
+            f"#show math.equation.where(block: true): set block(above: {0.9 * k:.3f}em, below: {0.9 * k:.3f}em)\n")
 
 
 def compila(cartella, nome_typ):
     """Compila `nome_typ` dentro `cartella`. Restituisce (riuscito, output di Typst)."""
     r = subprocess.run(
-        ["typst", "compile", nome_typ],
+        ["typst", "compile", "--font-path", str(CARTELLA_FONT), nome_typ],
         cwd=cartella, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return r.returncode == 0, ((r.stderr or "") + (r.stdout or "")).strip()
+
+
+def fogli_appunti(cartella, nome_typ):
+    """{pagina degli appunti: [foglio d'inizio, foglio di fine]} del documento, letti dai segni lasciati dal template.
+
+    None se Typst non riesce a leggerli. L'ultima pagina non ha il segno di fine (fine = None).
+    """
+    r = subprocess.run(
+        ["typst", "query", "--font-path", str(CARTELLA_FONT), nome_typ, "<pagina-appunti>", "--field", "value"],
+        cwd=cartella, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if r.returncode:
+        return None
+    try:
+        segni = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return None
+    fogli = {}
+    for v in segni:
+        fogli.setdefault(v["n"], [None, None])[1 if v["fine"] else 0] = v["foglio"]
+    return fogli
 
 
 # ==========================================

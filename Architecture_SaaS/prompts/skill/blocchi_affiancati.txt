@@ -1,0 +1,20 @@
+SKILL: BLOCCHI UNO A FIANCO DELL'ALTRO
+Negli appunti spesso due cose stanno sulla stessa fascia orizzontale: una formula e, alla sua destra, il risultato
+incorniciato che ne segue; una formula e un commento scritto di lato; un sistema tra parentesi, una freccia ⟹ e il
+riquadro con le condizioni che ne derivano. Il documento deve restare compatto come gli appunti: il programma li mette
+sulla stessa riga se c'è posto, altrimenti uno sotto l'altro.
+
+- `a_destra` = true nel blocco scritto A DESTRA del blocco che lo precede nella lista, alla stessa altezza (le due
+  fasce verticali si sovrappongono per almeno metà). Nel blocco a sinistra, e in tutti gli altri, `a_destra` = false.
+- Si possono mettere in fila fino a 4 blocchi: ognuno ha `a_destra` = true rispetto a quello prima.
+- Vale solo per paragrafo, punto, formula, risultato, nota, definizione. Mai per titoli e disegni (per i disegni c'è
+  `accanto_a`).
+- Un commento scritto di lato a una formula è un blocco "nota" (o "paragrafo") subito dopo di essa, con `a_destra` = true.
+- Le frecce tra i blocchi affiancati (⟶, ⟹) vanno all'inizio del blocco di destra.
+- Un testo che sta sotto, anche se spostato a destra, NON è a destra: `a_destra` = false.
+
+Esempio: "(iγ^μ∂_μ − m)ψ = 0 ⟶ [riquadro (i∂̸ − m)ψ = 0]" su una riga → blocco formula, poi blocco risultato con
+`a_destra` = true (la freccia ⟶ in fondo alla formula o all'inizio del risultato, non in entrambi).
+Esempio: "⟹ [sistema tra parentesi quadre] ⟹ [riquadro con le condizioni] ★" e sotto al riquadro un commento → blocco
+formula (sistema), risultato (`a_destra` = true), nota con il commento (`a_destra` = true, perché sta nella stessa fascia
+del sistema).

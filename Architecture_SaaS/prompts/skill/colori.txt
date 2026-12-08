@@ -13,5 +13,10 @@ su ESATTAMENTE le stesse parole e gli stessi simboli. Nero, grigio e quadretti d
 - Un intero commento o un'intera formula colorata va colorata per intero, parole e simboli. Il testo con formule in linea
   si colora così: `#blu[riscriviamo $delta(k^2)$ e poi]`. Una formula su più righe si colora riga per riga, separatamente
   a sinistra e a destra di `&`, perché `&` e ` \ ` non possono stare dentro un colore.
+- Ogni segno grafico ha il SUO colore, da controllare uno per uno: pallini di un elenco, sottolineature, graffe,
+  frecce, cerchi. Due pallini o due sottolineature vicini hanno spesso colori diversi (uno verde, uno nero, uno
+  rosso): non copiare il colore dal vicino. Anche una sottolineatura nera va riportata (colore "nero").
+- Verde e blu si confondono: il verde tende al giallo/acqua, il blu al viola. Nel dubbio confronta con una scritta
+  della stessa pagina di colore sicuro.
 - Azzurro = blu. Arancione o rosa scuro = rosso. L'evidenziatore non è un colore della penna.
 - Lo stesso simbolo può essere colorato in un punto e nero in un altro: segui la foto, non uniformare.

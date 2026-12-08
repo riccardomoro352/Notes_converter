@@ -22,6 +22,7 @@ la fa il programma: tu non decidi posizioni, colonne, spazi o dimensioni, e non 
      vanno in `note_formula` del blocco di quella formula (vedi SKILL: NOTE COLLEGATE A UN PEZZO DI FORMULA).
 
 3. TIPI DI BLOCCO (usa i campi indicati; `accanto_a` vale per tutti, vedi SKILL: DISEGNI A LATO DEL TESTO;
+   `a_destra` per i blocchi scritti uno a fianco dell'altro, vedi SKILL: BLOCCHI UNO A FIANCO DELL'ALTRO;
    gli altri vuoti: "", [], 0, cornice "nessuna")
    - titolo: nuovo argomento (scritta in maiuscolo, evidenziata, isolata). `testo` = il titolo, `etichetta` =
      l'eventuale fonte, es. "(Mandl-Shaw 3.4)". Non inventare titoli.
@@ -45,12 +46,22 @@ la fa il programma: tu non decidi posizioni, colonne, spazi o dimensioni, e non 
 
 5. NUMERO DI PAGINA degli appunti (es. "42" in un angolo): in `numero_pagina_originale`, non nei blocchi. "" se assente.
 
+6. TIPO DI PAGINA (`tipo_pagina`): "appunti" per ogni pagina con contenuto da trascrivere. "copertina" se la pagina
+   contiene solo il frontespizio scritto a mano (titolo del corso, nome, anno); "indice" se contiene solo l'indice o
+   il sommario scritto a mano. Per copertina e indice lascia vuoti `blocchi` e `disegni`: il documento finale ne ha
+   di propri, generati in automatico. Nel dubbio, o se la pagina ha anche contenuto vero, usa "appunti".
+
 COME SI SCRIVONO I CAMPI
 - `testo`, `etichetta`, celle, testo delle note: testo semplice, formule in linea tra $...$ in sintassi Typst. Niente a capo, niente LaTeX.
   Nel testo le frecce sono caratteri: → ⟶ ⇒.
 - `formule`: una formula Typst per voce, SENZA i $. Una derivazione a più passaggi è una voce sola, allineata con `&` e
   andata a capo con ` \ ` (un semplice a capo non basta). Spezza su più righe le formule lunghe.
 - Colori della penna (vedi SKILL: COLORI): `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo; `rosso(...)`, `blu(...)`, `verde(...)` in una formula.
+- Barra di Feynman (∂̸, p̸, A̸): `slash(partial)`, `slash(p)`. Graffa a DESTRA di un sistema (`}` che raccoglie le
+  righe a sinistra): `rcases(riga 1, riga 2)`; graffa a sinistra: `cases(...)`. Guarda da che parte sta la graffa.
+- Matrici: ogni elemento nella sua riga E nella sua colonna, come nella foto. Una matrice 4×4 diagonale ha 4 colonne
+  in ogni riga: `mat(a, 0, 0, 0; 0, b, 0, 0; 0, 0, c, 0; 0, 0, 0, d)`; le celle vuote restano vuote ma vanno contate
+  (`mat(a, , , ; , b, , ; , , c, ; , , , d)`). Un blocco fuori diagonale (es. ∅) va nella cella dove è scritto.
 - In una formula: `ket(x)`, `bra(x)`, `braket(x, y)`; `valutato(espressione, k_0 = omega_k)` per la barra di valutazione;
   `annota(n, pezzo)` per il pezzo a cui è collegata la nota n; parole tra virgolette ("se"); vettori `arrow(k)`; `cases(...)`, `mat(...)`.
 - VIETATI: grid, table, place, align, box, rect, block, v, text, set, show, image e ogni altro comando di layout.

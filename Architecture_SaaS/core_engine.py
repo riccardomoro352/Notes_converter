@@ -27,9 +27,11 @@ Moduli collegati:
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -55,7 +57,10 @@ from documento import Blocco, normalizza_blocco, note_scollegate, parole_mancant
 from memoria_regole import MemoriaRegole, carica_regole
 from memoria_riparazioni import MemoriaRiparazioni
 from trainer_memoria import conta_log_da_processare, consolida_regole, estrai_regole
-from typst_utils import COMPATTEZZA, INTESTAZIONE, MARCATORE_CORPO, compila, messaggio_errore, regole_compattezza
+from typst_utils import (
+    COMPATTEZZA, INTESTAZIONE, MARCATORE_CORPO, apertura_documento, compila, fogli_appunti, messaggio_errore,
+    regole_compattezza,
+)
 
 # ==========================================
 # CONFIGURAZIONE
@@ -64,6 +69,7 @@ MATHPIX_APP_ID = os.getenv("MATHPIX_APP_ID")
 MATHPIX_APP_KEY = os.getenv("MATHPIX_APP_KEY")
 MATHPIX_URL = "https://api.mathpix.com/v3/text"
 MATHPIX_TIMEOUT_S = 60
+MAX_PNG_MATHPIX = 3 * 1024 * 1024  # oltre, si invia un JPEG: il limite di Mathpix è ~5 MiB sulla richiesta in base64
 
 CARTELLA_CACHE_MATHPIX = BASE_DIR / "cache_mathpix"
 
@@ -85,6 +91,10 @@ MARGINE_X_PT = 2.2 / 2.54 * 72  # margine laterale del template, in punti
 MARGINE_RITAGLIO = 0.03        # attorno al riquadro di Gemini (frazione del lato lungo della pagina)
 
 MAX_PAGINE_PARALLELE = 3       # occhio ai rate limit dell'account Gemini
+MAX_GIRI_IMPAGINAZIONE = 4     # letture dei fogli per decidere dove una pagina continua sotto la precedente
+# Documenti di più pagine: copertina (titolo chiesto all'utente) e indice digitale in testa, capitolo in corso
+# nell'intestazione e numeri di pagina del PDF finale. Copertina e indice scritti a mano vengono tolti.
+COPERTINA_E_INDICE = True
 
 # Manutenzione automatica della memoria a fine documento (dopo che il PDF è pronto).
 AUTO_TRAINER = True
@@ -116,6 +126,7 @@ class Disegno(BaseModel):
 
 
 class ContenutoPagina(BaseModel):
+    tipo_pagina: Literal["appunti", "copertina", "indice"]  # copertina/indice a mano: pagina tolta
     numero_pagina_originale: str  # es. "42", vuoto se assente
     disegni: list[Disegno]
     blocchi: list[Blocco]
@@ -204,6 +215,8 @@ class Pagina:
     testo_mathpix: str = ""
     numero_originale: str = ""  # numero di pagina scritto sugli appunti
     compattezza: int = 0        # livello di COMPATTEZZA scelto da compatta_pagina
+    multipagina: bool = False   # documento con copertina e indice: intestazione e numeri sono del documento
+    scartata: bool = False      # copertina o indice scritti a mano: non finisce nel documento
 
     @property
     def nome(self):
@@ -214,8 +227,14 @@ class Pagina:
         return f"[pag {self.num}]"
 
     def parametri(self):
-        """Intestazione del foglio con il riferimento alla pagina degli appunti originali, e compattezza della pagina."""
-        if not self.numero_originale:
+        """Intestazione del foglio con il riferimento alla pagina degli appunti originali, e compattezza della pagina.
+
+        Nei documenti di più pagine l'intestazione (capitolo in corso) e il numero sono quelli fissati da
+        apertura_documento: i numeri scritti a mano non si usano.
+        """
+        if self.multipagina:
+            testa = ""
+        elif not self.numero_originale:
             testa = "#set page(header: none)\n"
         else:
             testa = (f'#set page(header: align(right, text(size: 8pt, fill: luma(130))'
@@ -262,6 +281,25 @@ def rasterizza_input(file_input, cartella):
 # ==========================================
 # FASE 1: MATHPIX
 # ==========================================
+def immagine_per_mathpix(dati_png):
+    """(tipo MIME, byte) da inviare a Mathpix, che rifiuta le richieste oltre ~5 MiB ("Request too large").
+
+    Una scansione a colori a DPI_PDF pesa ~4 MB in PNG, cioè ~5,3 MB in base64: sopra MAX_PNG_MATHPIX si invia un JPEG di
+    alta qualità (~0,9 MB, stessa risoluzione), che per la lettura della scrittura a mano non perde nulla. La cache resta
+    indicizzata sul PNG originale.
+    """
+    if len(dati_png) <= MAX_PNG_MATHPIX:
+        return "image/png", dati_png
+    with Image.open(io.BytesIO(dati_png)) as im:
+        rgb = im.convert("RGB")
+    for qualita in (92, 85, 75):
+        buffer = io.BytesIO()
+        rgb.save(buffer, "JPEG", quality=qualita, optimize=True)
+        if buffer.tell() <= MAX_PNG_MATHPIX:
+            break
+    return "image/jpeg", buffer.getvalue()
+
+
 def estrai_testo_mathpix(percorso_png, tag):
     dati_png = percorso_png.read_bytes()
     in_cache = CARTELLA_CACHE_MATHPIX / f"{hashlib.sha256(dati_png).hexdigest()}.txt"
@@ -270,8 +308,9 @@ def estrai_testo_mathpix(percorso_png, tag):
         return in_cache.read_text(encoding="utf-8")
 
     headers = {"app_id": MATHPIX_APP_ID, "app_key": MATHPIX_APP_KEY}
+    formato, dati = immagine_per_mathpix(dati_png)
     payload = {
-        "src": "data:image/png;base64," + base64.b64encode(dati_png).decode("ascii"),
+        "src": f"data:{formato};base64," + base64.b64encode(dati).decode("ascii"),
         "formats": ["text"],
         "math_inline_delimiters": ["$", "$"],
         "math_display_delimiters": ["\\[", "\\]"],
@@ -321,6 +360,11 @@ def estrai_contenuto(pagina, img):
         "contenuto", [pagina.memoria.blocco_pertinenti(pagina.testo_mathpix) + richiesta, img],
         PROMPT_CONTENUTO + pagina.memoria.blocco_sistema(), ContenutoPagina,
     )
+    if pagina.multipagina and risultato.tipo_pagina != "appunti":
+        pagina.scartata = True
+        log.info(f"   {pagina.tag} ⏭️ Pagina di {risultato.tipo_pagina} scritta a mano: tolta "
+                 f"(il documento ne genera una digitale).")
+        return []
     pagina.numero_originale = re.sub(r"[^\w-]", "", risultato.numero_pagina_originale)[:10]
     pagina.blocchi = togli_doppioni([b for b in map(normalizza_blocco, risultato.blocchi) if not b.vuoto()])
     if not pagina.blocchi:
@@ -380,7 +424,7 @@ def collega_disegni(pagina):
                             f"nel PDF c'è un avviso al suo posto.")
     pagina.blocchi = [b for b in pagina.blocchi if not b.vuoto() or b.tipo == "disegno"]
     for n in sorted(set(pagina.grafici) - visti):
-        pagina.blocchi.append(Blocco(tipo="disegno", etichetta="", testo="", formule=[], note_formula=[], cornice="nessuna", accanto_a=0,
+        pagina.blocchi.append(Blocco(tipo="disegno", etichetta="", testo="", formule=[], note_formula=[], cornice="nessuna", accanto_a=0, a_destra=False,
                                      tabella=[], disegno=n))
         log.warning(f"   {pagina.tag} ⚠️ disegno {n} non collocato nel discorso: aggiunto in fondo alla pagina.")
 
@@ -667,6 +711,8 @@ def elabora_pagina(pagina):
         img = apri_immagine(pagina.img)
         pagina.testo_mathpix = (estrai_testo_mathpix(pagina.img, pagina.tag) if USA_MATHPIX else None) or ""
         disegni = estrai_contenuto(pagina, img)
+        if pagina.scartata:
+            return True
         grezzi = ritaglia_disegni(img, disegni, pagina)
         collega_disegni(pagina)
         vettorializza(pagina, grezzi)
@@ -689,28 +735,95 @@ def elabora_pagina(pagina):
 # ==========================================
 # DOCUMENTO COMPLETO
 # ==========================================
-def componi_documento(pagine):
-    """Ogni pagina di appunti inizia su un foglio nuovo (e può occuparne più di uno)."""
-    parti = [INTESTAZIONE, MARCATORE_CORPO]
+def componi_documento(pagine, apertura="", a_capo=None):
+    """Ogni pagina di appunti inizia su un foglio nuovo (e può occuparne più di uno).
+
+    `apertura`: copertina e indice dei documenti di più pagine (vedi apertura_documento).
+    `a_capo`: {numero pagina: False} per le pagine dopo cui si continua sullo stesso foglio (vedi impagina_documento).
+    """
+    a_capo = a_capo or {}
+    parti = [INTESTAZIONE, MARCATORE_CORPO, apertura]
     for i, pagina in enumerate(pagine):
         if i:
-            parti.append("\n#pagebreak(weak: true)\n")
+            prima = pagine[i - 1].num
+            parti.append(f"\n#segue-appunti({prima}, {'true' if a_capo.get(prima, True) else 'false'})\n")
         parti.append(f"\n// ==========================\n// --- PAGINA {pagina.num} ---\n"
-                     f"// ==========================\n{pagina.parametri()}{pagina.corpo()}\n")
+                     f"// ==========================\n{pagina.parametri()}#inizio-appunti({pagina.num})\n"
+                     f"{pagina.corpo()}\n")
     return "".join(parti)
 
 
-def processa_documento(file_input):
-    """Elabora il documento e riepiloga quanto è costato, anche se la run fallisce o viene interrotta."""
+def impagina_documento(pagine, apertura, cartella, file_typst):
+    """Scrive il documento finale decidendo dopo quali pagine andare a foglio nuovo.
+
+    Una pagina che sta in un foglio solo è seguita da un foglio nuovo; dopo una pagina che sfora sul foglio successivo
+    si continua subito sotto, senza lasciare vuota la fine del foglio. I fogli si leggono dal documento stesso e si
+    ricalcolano finché le scelte non cambiano più: una pagina che parte a metà foglio può a sua volta sforare.
+    Ogni giro è un passaggio di impaginazione di Typst (nessuna chiamata API).
+    """
+    a_capo = {}
+    for _ in range(MAX_GIRI_IMPAGINAZIONE):
+        file_typst.write_text(componi_documento(pagine, apertura, a_capo), encoding="utf-8")
+        fogli = fogli_appunti(cartella, file_typst.name)
+        if fogli is None:
+            log.warning("⚠️ Fogli delle pagine non leggibili: ogni pagina inizia su un foglio nuovo.")
+            a_capo = {}
+            break
+        nuovo = {}
+        for p in pagine[:-1]:
+            inizio, fine = fogli.get(p.num, (None, None))
+            if inizio is not None and fine is not None and fine > inizio:
+                nuovo[p.num] = False
+        if nuovo == a_capo:
+            return
+        a_capo = nuovo
+    file_typst.write_text(componi_documento(pagine, apertura, a_capo), encoding="utf-8")
+
+
+def anno_accademico_corrente():
+    oggi = datetime.now()
+    inizio = oggi.year if oggi.month >= 9 else oggi.year - 1
+    return f"{inizio}–{inizio + 1}"
+
+
+def chiedi_copertina():
+    """Titolo, autore e anno della copertina, chiesti all'utente: non vengono mai inventati.
+
+    Senza un terminale (es. chiamata da un server) non si può chiedere: il documento avrà solo l'indice.
+    """
+    if sys.stdin is None or not sys.stdin.isatty():
+        log.warning("⚠️ Documento di più pagine senza dati della copertina (nessun terminale): solo l'indice. "
+                    "Passa copertina={...} a processa_documento per averla.")
+        return None
+    print("\n📘 Documento di più pagine: dati della copertina (Invio = lascia vuoto / accetta la proposta).")
+    titolo = ""
+    while not titolo:
+        titolo = input("   Titolo (obbligatorio): ").strip()
+    autore = input("   Autore (compare come 'Appunti di ...'): ").strip()
+    proposta = anno_accademico_corrente()
+    anno = input(f"   Anno accademico [{proposta}]: ").strip() or proposta
+    sottotitolo = input("   Sottotitolo (facoltativo, es. il docente): ").strip()
+    return {"titolo": titolo, "autore": autore, "anno": anno, "sottotitolo": sottotitolo}
+
+
+def processa_documento(file_input, copertina=None):
+    """Elabora il documento e riepiloga quanto è costato, anche se la run fallisce o viene interrotta.
+
+    Con più pagine il PDF finale ha copertina e indice. `copertina` = {"titolo", "autore", "anno", "sottotitolo"};
+    se manca viene chiesta all'utente prima di iniziare (le chiamate API partono solo dopo).
+    """
     job_id = uuid.uuid4().hex[:8]
     cartella = CARTELLA_OUTPUT / f"temp_job_{job_id}"
     cartella.mkdir(parents=True, exist_ok=True)
     log.info(f"🚀 Avvio elaborazione isolata [{job_id}] per: {file_input}")
 
     immagini = rasterizza_input(file_input, cartella)
+    multipagina = COPERTINA_E_INDICE and len(immagini) > 1
+    if multipagina and copertina is None:
+        copertina = chiedi_copertina()
     with nuova_run() as costi:
         try:
-            pdf = _converti(immagini, cartella, job_id)
+            pdf = _converti(immagini, cartella, job_id, multipagina, copertina or {})
             if pdf:
                 manutenzione_memoria()
             return pdf
@@ -722,19 +835,22 @@ def processa_documento(file_input):
                 log.warning(f"⚠️ Costi non salvati su file: {e}")
 
 
-def _converti(immagini, cartella, job_id):
+def _converti(immagini, cartella, job_id, multipagina=False, copertina=None):
     # Regole lette una volta: le generali formano un prompt di sistema identico per tutte le pagine.
     memoria = MemoriaRegole(carica_regole())
     riparazioni = MemoriaRiparazioni()
     log.info(f"🧠 Memoria: {len(memoria.generali)} regole generali, {len(memoria.specifiche)} specifiche, "
              f"{len(riparazioni)} riparazioni note.")
-    pagine = [Pagina(num=i, img=p, cartella=cartella, memoria=memoria, riparazioni=riparazioni)
+    pagine = [Pagina(num=i, img=p, cartella=cartella, memoria=memoria, riparazioni=riparazioni, multipagina=multipagina)
               for i, p in enumerate(immagini, 1)]
 
     with ThreadPoolExecutor(max_workers=MAX_PAGINE_PARALLELE) as pool:
         esiti = list(pool.map(nel_contesto(elabora_pagina), pagine))
 
-    pagine_ok = [p for p, ok in zip(pagine, esiti) if ok]
+    tolte = [p.num for p, ok in zip(pagine, esiti) if ok and p.scartata]
+    if tolte:
+        log.info(f"⏭️ Copertina/indice scritti a mano tolti: pagine {tolte}")
+    pagine_ok = [p for p, ok in zip(pagine, esiti) if ok and not p.scartata]
     saltate = [p.num for p, ok in zip(pagine, esiti) if not ok]
     if saltate:
         log.warning(f"⚠️ Pagine non convertite: {saltate}")
@@ -743,7 +859,11 @@ def _converti(immagini, cartella, job_id):
         return None
 
     file_typst = cartella / "documento_finale.typ"
-    file_typst.write_text(componi_documento(pagine_ok), encoding="utf-8")
+    apertura = ""
+    if multipagina:
+        c = copertina or {}
+        apertura = apertura_documento(c.get("titolo", ""), c.get("autore", ""), c.get("anno", ""), c.get("sottotitolo", ""))
+    impagina_documento(pagine_ok, apertura, cartella, file_typst)
     log.info(f"\n⚙️ Compilazione documento finale ({len(pagine_ok)} pagine)...")
     ok, output = compila(cartella, file_typst.name)
     if not ok:
@@ -790,7 +910,7 @@ def manutenzione_memoria():
 # ==========================================
 if __name__ == "__main__":
     configura_log()
-    file_test = BASE_DIR / "test_inputs" / "prova.png"
+    file_test = BASE_DIR / "test_inputs" / "3pagine.pdf"
     if file_test.exists():
         processa_documento(file_test)
     else:

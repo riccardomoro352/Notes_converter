@@ -20,8 +20,11 @@ E. DISEGNI: per ogni CONFRONTO controlla che la versione vettoriale dica la STES
    le parti) e tutte le etichette con il testo giusto (lettere greche, segni, apici e pedici) accanto all'elemento giusto?
    Le curve passano dalla stessa parte di assi e punti? I collegamenti tra le linee (vertici, incroci) sono gli stessi?
    NON sono difetti: tratti più regolari, lunghezze e posizioni un po' diverse, font di stampa, spessori, tinte.
-   In `disegni_infedeli` metti il numero di un disegno SOLO se manca qualcosa, c'è qualcosa in più, un'etichetta è
-   sbagliata o un elemento cambia significato: verrà usato il disegno originale.
+   L'originale ripulito è un ritaglio e può essere tagliato ai bordi (es. il "+" di "+m" o una lettera di un'etichetta):
+   controlla sempre sulla FOTO della pagina. Un pezzo che manca solo nel ritaglio NON è un difetto del vettoriale.
+   In `disegni_infedeli` metti un disegno SOLO se manca qualcosa, c'è qualcosa in più, un'etichetta è sbagliata o un
+   elemento cambia significato, con in `difetto` cosa esattamente (es. "manca l'etichetta E sull'asse"): verrà usato il
+   disegno originale, meno pulito, quindi nel dubbio approva.
 
 F. NOTE DI FORMULA: nel render ogni nota è unita da una linea al pezzo marcato con `annota(n, pezzo)`. Confronta con la
    foto una nota alla volta: dove inizia e dove finisce il segno? Il pezzo marcato deve essere esattamente quello, né

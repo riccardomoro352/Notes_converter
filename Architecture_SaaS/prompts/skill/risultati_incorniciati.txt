@@ -14,5 +14,9 @@ accanto, quasi sempre sotto, una scritta che lo identifica: è il NOME del risul
   "(□, m² are scalar so it is Lorentz inv.)") va nel `testo` del risultato: il programma lo mette fuori dalla cornice,
   sotto il nome. Non scriverlo dentro `formule` e non farne un blocco a parte.
 - NON è il nome una frase che prosegue il discorso, né un titolo staccato dal rettangolo che apre un nuovo argomento.
+- Una frase che introduce il nome ("⇒ Scegliamo il" sopra "LORENTZ GAUGE") va nel `testo` così com'è: se finisce con
+  un articolo o una preposizione il programma la stampa prima del nome, nell'ordine degli appunti.
+- Ogni rettangolo diventa UN blocco, una volta sola: una freccia davanti al rettangolo (⟶ [I fotoni sono...]) va
+  all'inizio del suo `testo` o della prima formula, non in un secondo blocco con lo stesso contenuto.
 - Rettangolo senza nome: "risultato" con `etichetta` vuota. Non inventare nomi.
 - Un riquadro attorno a un solo pezzo di formula non è un risultato: se ha una scritta collegata è una nota di formula.

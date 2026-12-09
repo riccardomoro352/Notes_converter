@@ -156,9 +156,14 @@ class Modifica(BaseModel):
     blocco: Blocco
 
 
+class DisegnoInfedele(BaseModel):
+    numero: int
+    difetto: str       # cosa manca o è sbagliato nel vettoriale, finisce nel log
+
+
 class Revisione(BaseModel):
     modifiche: list[Modifica]
-    disegni_infedeli: list[int]
+    disegni_infedeli: list[DisegnoInfedele]
 
 
 # ==========================================
@@ -664,12 +669,14 @@ def rivedi_pagina(pagina, img):
                                   PROMPT_REVISIONE + pagina.memoria.blocco_sistema(), Revisione)
     except Exception as e:
         log.warning(f"   {pagina.tag} ⚠️ Revisione fallita, tengo la versione attuale: {e}")
-        revisione = Revisione(modifiche=[], disegni_infedeli=svg)  # SVG mai visti da nessuno: via
+        revisione = Revisione(modifiche=[], disegni_infedeli=[  # SVG mai visti da nessuno: via
+            DisegnoInfedele(numero=n, difetto="revisione non riuscita") for n in svg])
 
+    infedeli = {d.numero: d.difetto for d in revisione.disegni_infedeli}
     for n in svg:
-        if n in revisione.disegni_infedeli:
+        if n in infedeli:
             usa_ripulito(pagina, n)
-            log.info(f"   {pagina.tag} 🖼️ disegno {n}: SVG non approvato, uso l'originale ripulito.")
+            log.info(f"   {pagina.tag} 🖼️ disegno {n}: SVG non approvato ({infedeli[n]}), uso l'originale ripulito.")
         else:
             log.info(f"   {pagina.tag} ✅ disegno {n}: SVG approvato.")
     applica_revisione(pagina, revisione.modifiche)
@@ -910,7 +917,7 @@ def manutenzione_memoria():
 # ==========================================
 if __name__ == "__main__":
     configura_log()
-    file_test = BASE_DIR / "test_inputs" / "3pagine.pdf"
+    file_test = BASE_DIR / "test_inputs" / "Test multipagina" / "Appunti_TEORICA_1_p06-08.pdf"
     if file_test.exists():
         processa_documento(file_test)
     else:

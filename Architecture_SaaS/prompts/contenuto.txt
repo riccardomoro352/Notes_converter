@@ -25,8 +25,11 @@ la fa il programma: tu non decidi posizioni, colonne, spazi o dimensioni, e non 
    `a_destra` per i blocchi scritti uno a fianco dell'altro, vedi SKILL: BLOCCHI UNO A FIANCO DELL'ALTRO;
    gli altri vuoti: "", [], 0, cornice "nessuna")
    - titolo: nuovo argomento (scritta in maiuscolo, evidenziata, isolata). `testo` = il titolo, `etichetta` =
-     l'eventuale fonte, es. "(Mandl-Shaw 3.4)". Non inventare titoli.
-   - sottotitolo: come titolo, per una parte dell'argomento.
+     l'eventuale fonte, es. "(Mandl-Shaw 3.4)". Non inventare titoli. Titoli e sottotitoli formano l'indice del
+     documento: solo intestazioni scritte a sinistra, su una riga a sé, che aprono un argomento. Il nome di un
+     risultato incorniciato o di un'equazione ("KLEIN-GORDON EQUATION", "CLIFFORD ALGEBRA") NON è un titolo: va in
+     `etichetta` del suo risultato.
+   - sottotitolo: come titolo, per una parte dell'argomento (es. "PROBLEMI DI KLEIN-GORDON" sotto "RELATIVISTIC MQ").
    - paragrafo: `testo`, poi in `formule` le formule in evidenza che lo concludono.
    - punto: una voce di elenco. `testo`, poi `formule`. `etichetta` = il numero se è numerato ("1)"), altrimenti "".
    - formula: solo `formule`, quando non c'è testo che le introduce.
@@ -55,10 +58,16 @@ COME SI SCRIVONO I CAMPI
 - `testo`, `etichetta`, celle, testo delle note: testo semplice, formule in linea tra $...$ in sintassi Typst. Niente a capo, niente LaTeX.
   Nel testo le frecce sono caratteri: → ⟶ ⇒.
 - `formule`: una formula Typst per voce, SENZA i $. Una derivazione a più passaggi è una voce sola, allineata con `&` e
-  andata a capo con ` \ ` (un semplice a capo non basta). Spezza su più righe le formule lunghe.
+  andata a capo con ` \ ` (un semplice a capo non basta). Spezza su più righe le formule lunghe. In una derivazione
+  metti `&` davanti alla relazione su cui le righe sono incolonnate negli appunti, in OGNI riga, prima compresa
+  (`a &= b \ &= c`, oppure `-beta^2 frac(...) &= ...` se il primo membro cambia).
 - Colori della penna (vedi SKILL: COLORI): `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo; `rosso(...)`, `blu(...)`, `verde(...)` in una formula.
 - Barra di Feynman (∂̸, p̸, A̸): `slash(partial)`, `slash(p)`. Graffa a DESTRA di un sistema (`}` che raccoglie le
   righe a sinistra): `rcases(riga 1, riga 2)`; graffa a sinistra: `cases(...)`. Guarda da che parte sta la graffa.
+- Simboli scritti a mano: ≷ (maggiore sopra minore) = `gt.lt`, ≶ = `lt.gt`, ≱ = `gt.eq.not`; il fulmine a zig-zag
+  della contraddizione è ↯ (mai l'emoji ⚡); ∄ = `exists.not`.
+- Parentesi alte che racchiudono più righe (un elenco di condizioni, una matrice): sono il delimitatore della matrice,
+  `mat(delim: "[", riga 1; riga 2; ...)`, mai parentesi a parte prima e dopo `mat(...)`.
 - Matrici: ogni elemento nella sua riga E nella sua colonna, come nella foto. Una matrice 4×4 diagonale ha 4 colonne
   in ogni riga: `mat(a, 0, 0, 0; 0, b, 0, 0; 0, 0, c, 0; 0, 0, 0, d)`; le celle vuote restano vuote ma vanno contate
   (`mat(a, , , ; , b, , ; , , c, ; , , , d)`). Un blocco fuori diagonale (es. ∅) va nella cella dove è scritto.

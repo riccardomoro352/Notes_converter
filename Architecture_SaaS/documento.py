@@ -75,8 +75,14 @@ _RX_ESCAPE_JSON = re.compile(r"\r(?=[A-Za-z])|\x08(?=[A-Za-z])|\x0c(?=[A-Za-z])"
 _LETTERA_ESCAPE = {"\r": "r", "\x08": "b", "\x0c": "f", "\t": "t", "\n": "n"}
 
 
+# Emoji al posto dei simboli scritti a mano: il fulmine della contraddizione è ↯, non ⚡ (che esce come emoji colorata).
+_SIMBOLI = {"⚡": "↯", "🗲": "↯", "️": ""}
+_RX_SIMBOLI = re.compile("|".join(_SIMBOLI))
+
+
 def _escape_json(t):
-    return _RX_ESCAPE_JSON.sub(lambda m: _LETTERA_ESCAPE[m.group(0)], t)
+    t = _RX_ESCAPE_JSON.sub(lambda m: _LETTERA_ESCAPE[m.group(0)], t)
+    return _RX_SIMBOLI.sub(lambda m: _SIMBOLI[m.group(0)], t)
 
 
 def _frecce_lunghe(t):
@@ -94,7 +100,26 @@ def _matematica(codice):
     codice = re.sub(r"#(rosso|blu|verde)\[\$(.*?)\$\]", r"\1(\2)", codice)
     # `#blu(Delta)` dentro una formula leggerebbe l'argomento come codice (Delta sconosciuto): senza # resta matematica.
     codice = re.sub(r"#(rosso|blu|verde)\(", r"\1(", codice)
-    return re.sub(r'#(rosso|blu|verde)\["([^"]*)"\]', r'\1("\2")', codice)
+    codice = re.sub(r'#(rosso|blu|verde)\["([^"]*)"\]', r'\1("\2")', codice)
+    return _parentesi_matrice(codice)
+
+
+# Parentesi quadre scritte a parte attorno a una matrice: `\[ mat(...) \]` o `blu(\[) mat(...) blu(\])`. Typst
+# disegnerebbe due coppie di parentesi (quelle tonde della matrice e quadre basse): sono il delimitatore della matrice.
+_RX_QUADRA_APERTA = re.compile(r"(?:(?<![\w.])(?:rosso|blu|verde)\(\s*\\\[\s*\)|\\\[)\s*(?=mat\()")
+_RX_QUADRA_CHIUSA = re.compile(r"\s*(?:(?<![\w.])(?:rosso|blu|verde)\(\s*\\\]\s*\)|\\\])")
+
+
+def _parentesi_matrice(codice):
+    for m in reversed(list(_RX_QUADRA_APERTA.finditer(codice))):
+        aperta = m.end() + len("mat")
+        chiusa = _chiusura(codice, aperta)
+        fine = _RX_QUADRA_CHIUSA.match(codice, chiusa + 1) if chiusa < len(codice) else None
+        argomenti = codice[aperta + 1:chiusa]
+        if not fine or "delim:" in argomenti:
+            continue
+        codice = codice[:m.start()] + f'mat(delim: "[", {argomenti.strip()})' + codice[fine.end():]
+    return codice
 
 
 def _prosa(testo):
@@ -333,8 +358,22 @@ def togli_doppioni(blocchi):
         if tutto and ((b.tipo == "nota" and not b.note_formula and tutto in collegate)
                 or (solo_testo and b.tipo in ("titolo", "sottotitolo", "paragrafo", "nota") and not b.etichetta and nudo(b.testo) in nomi)):
             continue
+        # Lo stesso contenuto scritto due volte di seguito (es. una volta con la freccia davanti e una senza): resta
+        # una volta sola, nella versione più completa, al posto della prima.
+        intero = nudo(b.etichetta + b.testo + "".join(b.formule))
+        uguale = next((j for j in range(len(restano) - 1, max(-1, len(restano) - 3), -1)
+                       if b.tipo != "disegno" and len(intero) >= MIN_DOPPIONE
+                       and nudo(restano[j].etichetta + restano[j].testo + "".join(restano[j].formule)) == intero), None)
+        if uguale is not None:
+            prima = restano[uguale]
+            if len(b.contenuto()) > len(prima.contenuto()):
+                restano[uguale] = b.model_copy(update={"a_destra": prima.a_destra, "accanto_a": prima.accanto_a})
+            continue
         restano.append(b)
     return restano
+
+
+MIN_DOPPIONE = 20  # lettere sotto le quali due blocchi uguali possono essere voluti (es. "= 0" ripetuto)
 
 
 def rendi_blocco(b, grafici, grezzo=False):

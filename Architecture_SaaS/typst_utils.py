@@ -47,11 +47,18 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // La fonte di un titolo (es. "(Peskin chap. 4)") viaggia come `supplement`: si vede a destra del titolo ma non
 // finisce nei segnalibri del PDF, che riportano solo il titolo.
 #let _fonte(it) = if type(it.supplement) == content { [#h(1fr)#text(size: 9.5pt, weight: "regular", fill: luma(110), it.supplement)] }
-#show heading.where(level: 1): it => _bl(1.6em, 1em,
+// Capitoli numerati 1, 2, 3 e sottocapitoli 1.1, 1.2: il numero sta davanti al titolo e, se il titolo va a capo, la
+// seconda riga resta allineata al testo. Solo i capitoli hanno la riga sotto. Lo spazio prima cresce col livello.
+#set heading(numbering: "1.1")
+#let _titolo-numerato(it) = {
+  let n = if it.numbering != none { context numbering(it.numbering, ..counter(heading).at(it.location())) }
+  if n == none { [#it.body#_fonte(it)] } else { grid(columns: (auto, 1fr), column-gutter: 0.8em, n, [#it.body#_fonte(it)]) }
+}
+#show heading.where(level: 1): it => _bl(2.4em, 1em,
   width: 100%, sticky: true,
-  stroke: (bottom: 0.7pt + colore-titoli), inset: (bottom: 0.35em), [#it.body#_fonte(it)])
+  stroke: (bottom: 0.7pt + colore-titoli), inset: (bottom: 0.35em), _titolo-numerato(it))
 #show heading.where(level: 2): set text(size: 12.5pt)
-#show heading.where(level: 2): it => _bl(1.4em, 0.8em, width: 100%, sticky: true, [#it.body#_fonte(it)])
+#show heading.where(level: 2): it => _bl(1.7em, 0.8em, width: 100%, sticky: true, _titolo-numerato(it))
 
 // Cosa si può usare dentro i testi: colori, Dirac, valutato. I comandi di layout lasciano solo il contenuto.
 #let _pos(a) = a.pos().filter(x => type(x) in (content, str))
@@ -267,7 +274,9 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   let allineata = righe.any(r => r.any(p => p.t.starts-with("&")))
   let parti = righe.map(r => {
     let j = r.position(p => p.t.starts-with("&"))
-    if j == none { if allineata { (unisci(r), "") } else { (none, unisci(r)) } }
+    let k = r.enumerate().position(((i, p)) => i > 0 and p.tipo == "rel")
+    if j == none and allineata and k != none { (unisci(r.slice(0, k)), unisci(r.slice(k))) }
+    else if j == none { if allineata { (unisci(r), "") } else { (none, unisci(r)) } }
     else { (unisci(r.slice(0, j)), (r.at(j).t.slice(1), ..r.slice(j + 1).map(p => p.t)).join(" ")) }
   })
   // Dove inizia la parte destra di ogni riga: le parti destre partono tutte dallo stesso punto.
@@ -295,7 +304,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 
 // I blocchi: l'unico modo in cui un contenuto può comparire nella pagina.
 // Segnalibro del PDF senza nulla di visibile.
-#let _segnalibro(t, livello: 1) = place(hide(heading(level: livello, outlined: false, bookmarked: true, supplement: none, t)))
+#let _segnalibro(t, livello: 1) = place(hide(heading(level: livello, numbering: none, outlined: false, bookmarked: true, supplement: none, t)))
 // Ogni titolo lascia una voce per l'indice e l'intestazione: livello, titolo, fonte, titolo breve.
 #let _voce(livello, testo, nota: none, breve: "") = [#metadata((livello: livello, titolo: testo, nota: nota, breve: breve))<voce>]
 #let b-titolo(et, testo, formule, breve: "") = { _voce(1, testo, nota: et, breve: breve); heading(level: 1, supplement: if _pieno(et) { _t(et) } else { none }, _t(testo)); for f in formule { _formula(f) } }
@@ -314,12 +323,22 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // Nella cornice vanno solo le formule: il nome e ogni commento (testo) stanno fuori, insieme, nel colore della cornice.
 // Il testo resta dentro solo se il risultato non ha formule.
 #let _fuori(testo, formule) = _pieno(testo) and formule.len() > 0
+// Una frase che finisce con un articolo, una preposizione o ":" introduce il nome ("⇒ Scegliamo il" + "LORENTZ
+// GAUGE"): si legge prima del nome, come negli appunti. Altrimenti il commento segue il nome ("(plane waves)").
+#let _paroline = ("il", "lo", "la", "l'", "i", "gli", "le", "un", "uno", "una", "di", "del", "dello", "della", "dei",
+  "degli", "delle", "da", "dal", "in", "nel", "per", "con", "su", "the", "a", "an", "of", "to", "for", "is", "e")
+#let _introduce(et, testo, formule) = _pieno(et) and _fuori(testo, formule) and {
+  let t = testo.text.trim()
+  t.ends-with(":") or lower(t.split(regex("\\s+")).last()) in _paroline
+}
 #let _nome(et, testo, formule, c) = text(fill: c, size: 10pt, {
   set par(justify: false)
-  let righe = ()
-  if _pieno(et) { righe.push(text(weight: "bold", _t(et))) }
-  if _fuori(testo, formule) { righe.push(text(size: 9.5pt, _t(testo))) }
-  righe.join(linebreak())
+  if _introduce(et, testo, formule) { [#text(size: 9.5pt, _t(testo)) #text(weight: "bold", _t(et))] } else {
+    let righe = ()
+    if _pieno(et) { righe.push(text(weight: "bold", _t(et))) }
+    if _fuori(testo, formule) { righe.push(text(size: 9.5pt, _t(testo))) }
+    righe.join(linebreak())
+  }
 })
 #let _parola(et, testo, formule) = {
   let parole = (if _pieno(et) { et.text.split(regex("\s+")).map(p => text(weight: "bold", size: 10pt, p)) } else { () }) + (if _fuori(testo, formule) { testo.text.split(regex("\s+")).map(p => text(size: 9.5pt, p)) } else { () })
@@ -330,7 +349,6 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   pezzi.fold(0pt, calc.max) + 1pt + 24pt
 }
 #let _ris(et, testo, formule, colore, W) = {
-  if _pieno(et) { _voce(3, et); _segnalibro(_t(et), livello: 3) }
   let c = _cornici.at(colore)
   let (by, vuoto) = (9pt, 12pt)
   let largo = calc.min(_cornice-larga(testo, formule), W)
@@ -338,6 +356,8 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   let cornice = block(width: largo, inset: (x: 12pt, y: by), radius: 3pt, stroke: 1.3pt + c, align(left, dentro))
   if not (_pieno(et) or _fuori(testo, formule)) { return align(center, cornice) }
   let nome = _nome(et, testo, formule, c)
+  // Una frase che introduce il risultato ("⇒ Scegliamo il LORENTZ GAUGE") sta sopra la cornice, come negli appunti.
+  if _introduce(et, testo, formule) { return align(center, stack(spacing: 5pt, box(width: W, align(center, nome)), cornice)) }
   let accanto = calc.min(measure(nome).width + 1pt, W - largo - vuoto)
   // Il nome può andare a capo, ma non dentro una parola né oltre l'altezza della cornice.
   let parola = _parola(et, testo, formule)
@@ -354,7 +374,8 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   let cornice = _cornice-larga(testo, formule)
   if not (_pieno(et) or _fuori(testo, formule)) { return (cornice, cornice, cornice) }
   let nome = measure(_nome(et, testo, formule, black)).width + 1pt
-  (cornice + 12pt + nome, calc.max(cornice, nome), calc.max(cornice, _parola(et, testo, formule)))
+  let accanto = if _introduce(et, testo, formule) { calc.max(cornice, nome) } else { cornice + 12pt + nome }  // sopra, mai a lato
+  (accanto, calc.max(cornice, nome), calc.max(cornice, _parola(et, testo, formule)))
 }
 #let b-risultati(..r) = _bl(1.2em, 1.2em, width: 100%, layout(s => {
   let r = r.pos()
@@ -428,33 +449,57 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // testo si dividono lo spazio che resta, ma solo se gliene resta abbastanza.
 #let _blocchi-fila = (paragrafo: b-paragrafo, punto: b-punto, formula: b-formula, risultato: b-risultato, nota: b-nota,
   definizione: b-definizione)
-#let _fila-misura(tipo, a) = {
-  if tipo == "risultato" { return (_ris-misure(a.at(0), a.at(1), a.at(2)).at(0), true) }
+// Larghezza minima di un blocco nella fila e se è fissa (formule, risultati) o si adatta (testo). Per i risultati ci sono
+// tre misure (nome a destra, nome sotto, nome sotto a capo): si usa la prima con cui la fila sta su meno righe.
+// Un testo che a tutta pagina sta su una riga non viene spezzato per affiancargli qualcosa.
+// Freccia verso sinistra all'inizio di un testo (anche dentro un colore): punta al blocco che gli sta a sinistra.
+#let _rx-freccia-sinistra = regex("^(\\s*#(?:rosso|blu|verde)\\[)?(\\s*)(⇐|⟸|←|⟵|\\$\\s*arrow\\.l(?:\\.double)?(?:\\.long)?\\s*\\$|\\$\\s*<==?\\s*\\$|\\$\\s*<--?\\s*\\$)")
+#let _freccia-sinistra(testo) = testo.text.match(_rx-freccia-sinistra)
+#let _punta-su(testo) = {
+  let m = _freccia-sinistra(testo)
+  let f = m.captures.at(2)
+  let su = if f.contains("=") or f.contains("double") or f in ("⇐", "⟸") { "⇑" } else { "↑" }
+  raw(testo.text.slice(0, m.start) + (if m.captures.at(0) == none { "" } else { m.captures.at(0) }) + m.captures.at(1) + su + testo.text.slice(m.end))
+}
+#let _fila-misura(tipo, a, W) = {
+  if tipo == "risultato" { return (_ris-misure(a.at(0), a.at(1), a.at(2)), true) }
   let formule = a.at(2).map(_larga).fold(0pt, calc.max)
-  if tipo == "formula" and not _pieno(a.at(0)) and not _pieno(a.at(1)) { return (formule + 4pt, true) }
+  if tipo == "formula" and not _pieno(a.at(0)) and not _pieno(a.at(1)) { return ((formule + 4pt,) * 3, true) }
   let rientro = if tipo in ("nota", "definizione") { 24pt } else if tipo == "punto" { 18pt } else { 0pt }
-  (formule + rientro, false)
+  let riga = if _pieno(a.at(1)) { measure({ if tipo == "nota" { set text(size: 10pt) }; _t(a.at(1)) }).width + rientro + 2pt } else { 0pt }
+  // Un testo che indica con la freccia il blocco alla sua sinistra deve stargli accanto: può andare a capo.
+  let corto = riga > 0pt and riga <= W and _freccia-sinistra(a.at(1)) == none
+  let minimo = calc.max(formule + rientro, if corto { riga } else { 0.3 * W })
+  ((minimo,) * 3, false)
 }
 #let b-fila(..pezzi) = _bl(0.9em, 0.9em, width: 100%, layout(s => {
   let p = pezzi.pos()
   let vuoto = 16pt
-  let mis = p.map(((t, a)) => _fila-misura(t, a)).map(((w, fissa)) => (w: if fissa { w } else { calc.max(w, 0.3 * s.width) }, fissa: fissa))
-  // Se non stanno tutti sulla stessa riga, si va a capo solo dove serve: i primi restano affiancati.
-  let (righe, cur) = ((), ())
-  for i in range(p.len()) {
-    let prova = cur + (i,)
-    if cur.len() > 0 and prova.map(j => mis.at(j).w).sum() + vuoto * (prova.len() - 1) > s.width { righe.push(cur); cur = (i,) }
-    else { cur = prova }
+  let mis = p.map(((t, a)) => _fila-misura(t, a, s.width))
+  // Righe di blocchi consecutivi che stanno affiancati, con le misure k.
+  let dividi(k) = {
+    let (righe, cur) = ((), ())
+    for i in range(p.len()) {
+      let prova = cur + (i,)
+      if cur.len() > 0 and prova.map(j => mis.at(j).first().at(k)).sum() + vuoto * (prova.len() - 1) > s.width { righe.push(cur); cur = (i,) }
+      else { cur = prova }
+    }
+    righe + (cur,)
   }
-  righe.push(cur)
-  let blocco(j) = { let (t, a) = p.at(j); _blocchi-fila.at(t)(..a) }
-  for r in righe {
-    if r.len() == 1 { blocco(r.first()); continue }
-    let minimi = r.map(j => mis.at(j).w)
-    let flessibili = r.filter(j => not mis.at(j).fissa).len()
+  let k = range(3).fold(0, (m, k) => if dividi(k).len() < dividi(m).len() { k } else { m })
+  // Un blocco che va a capo sotto quello che indicava con ⇐ o ←: la freccia ora punta in su (⇑, ↑).
+  let blocco(j, primo: false) = {
+    let (t, a) = p.at(j)
+    if primo and j > 0 and _freccia-sinistra(a.at(1)) != none { a.at(1) = _punta-su(a.at(1)) }
+    _blocchi-fila.at(t)(..a)
+  }
+  for r in dividi(k) {
+    if r.len() == 1 { blocco(r.first(), primo: true); continue }
+    let minimi = r.map(j => mis.at(j).first().at(k))
+    let flessibili = r.filter(j => not mis.at(j).last()).len()
     let extra = s.width - vuoto * (r.len() - 1) - minimi.sum()
-    let celle = r.map(j => { let m = mis.at(j); if flessibili == 0 { m.w + extra / r.len() } else if m.fissa { m.w } else { m.w + extra / flessibili } })
-    grid(columns: celle, column-gutter: vuoto, align: horizon, ..r.map(blocco))
+    let celle = r.map(j => { let m = mis.at(j).first().at(k); if flessibili == 0 { m + extra / r.len() } else if mis.at(j).last() { m } else { m + extra / flessibili } })
+    grid(columns: celle, column-gutter: vuoto, align: horizon, ..r.enumerate().map(((i, j)) => blocco(j, primo: i == 0)))
   }
 }))
 
@@ -513,11 +558,6 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 })
 // Indice: voci prese dai titoli delle pagine; il numero è quello della pagina nel PDF finale, cliccabile.
 // Due capitoli con lo stesso nome si distinguono con la loro fonte, es. "(Rubakov)".
-#let _stile-voce = (
-  (testo: (size: 13pt, weight: 500, fill: _nero), numero: (size: 13pt, weight: 300, fill: _nero), rientro: 0mm, sopra: 7mm),
-  (testo: (size: 10.5pt, weight: 300, fill: _scuro), numero: (size: 10pt, weight: 300, fill: _chiaro), rientro: 0mm, sopra: 2.4mm),
-  (testo: (size: 9.5pt, weight: 300, fill: _grigio), numero: (size: 10pt, weight: 300, fill: _chiaro), rientro: 6mm, sopra: 2mm),
-)
 #let indice() = {
   _segnalibro[Indice]
   set text(font: _font-titoli, weight: 300, fill: _nero, lang: "it")
@@ -527,22 +567,34 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   v(-3mm)
   line(length: 40mm, stroke: 0.5pt + _nero)
   v(8mm)
+  // Come l'indice di un libro: capitoli in grassetto, sottocapitoli rientrati con i puntini di guida; il numero di
+  // pagina (del PDF finale) sta a destra ed è un link. Il numero del capitolo è quello stampato davanti al titolo.
   context {
     let voci = query(<voce>)
     let capitoli = voci.filter(m => m.value.livello == 1).map(m => m.value.titolo.text.trim())
-    let righe = voci.map(m => {
+    // Il segno della voce sta subito prima del suo titolo: il contatore lì non conta ancora il titolo stesso.
+    let numero(m) = {
+      let c = counter(heading).at(m.location())
+      if m.value.livello == 1 { numbering("1.1", c.at(0, default: 0) + 1) }
+      else { numbering("1.1", c.at(0, default: 0), c.at(1, default: 0) + 1) }
+    }
+    let colonna = 8mm
+    let pagina(m, peso) = text(weight: peso, fill: colore-titoli, str(counter(page).at(m.location()).first()))
+    for (i, m) in voci.enumerate() {
       let v = m.value
-      let st = _stile-voce.at(v.livello - 1)
       let doppio = v.livello == 1 and capitoli.filter(t => t == v.titolo.text.trim()).len() > 1
-      let titolo = text(..st.testo, { _t(v.titolo); if doppio and v.nota != none and _pieno(v.nota) [ #_t(v.nota)] })
-      (st, str(counter(page).at(m.location()).first()), titolo, m.location())
-    })
-    // Allineato a sinistra: colonna dei numeri (larga quanto il più largo, che tocca il margine), poi i titoli
-    // (rientrati per livello).
-    let colonna = righe.map(((st, n, _, _)) => measure(text(..st.numero, n)).width).fold(0pt, calc.max) + 0.5pt
-    for (i, (st, n, t, dove)) in righe.enumerate() {
-      block(above: if i == 0 { 0pt } else { st.sopra }, below: 0pt, breakable: false, link(dove,
-        grid(columns: (colonna, 1fr), column-gutter: 5mm, align(right, text(..st.numero, n)), pad(left: st.rientro, t))))
+      let titolo = { _t(v.titolo); if doppio and v.nota != none and _pieno(v.nota) [ #_t(v.nota)] }
+      let riga = if v.livello == 1 {
+        set text(size: 12pt, weight: 500, fill: _nero)
+        grid(columns: (colonna, 1fr, auto), column-gutter: (2mm, 5mm), align: (left + top, left + top, right + bottom),
+          numero(m), titolo, pagina(m, 500))
+      } else {
+        set text(size: 11pt, weight: 300, fill: _scuro)
+        pad(left: colonna, grid(columns: (11mm, 1fr), numero(m),
+          [#titolo #box(width: 1fr, repeat(gap: 0.45em, text(fill: _chiaro)[.])) #pagina(m, 300)]))
+      }
+      block(above: if i == 0 { 0pt } else if v.livello == 1 { 6mm } else { 2.6mm }, below: 0pt, breakable: false,
+        link(m.location(), riga))
     }
   }
 }

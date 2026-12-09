@@ -96,6 +96,13 @@ def pulisci_ritaglio(img, riquadro=None):
     massimi = ndimage.maximum(scuro, etichette, range(1, n + 1))
     aree = ndimage.sum_labels(np.ones_like(scuro), etichette, range(1, n + 1))
     tieni = (massimi > soglia * 1.25) & (aree > 4 * scala)
+    # Un tratto più leggero attaccato (pochi pixel) a uno deciso è un pezzo dello stesso segno scritto con meno
+    # pressione, es. l'asta di un "+": senza, "+m" diventerebbe "-m". Resta escluso ciò che è chiaro come i quadretti.
+    forti = np.concatenate([[False], tieni])[etichette]
+    toccati = np.unique(etichette[ndimage.binary_dilation(forti, iterations=max(2, round(2 * scala)))])
+    attaccati = np.zeros(n, dtype=bool)
+    attaccati[toccati[toccati > 0] - 1] = True
+    tieni |= attaccati & (massimi > soglia) & (aree > 2 * scala)
     if riquadro:
         tieni &= _nel_disegno(ndimage.find_objects(etichette), tieni, [v * scala for v in riquadro], img.size)
     maschera = np.concatenate([[False], tieni])[etichette]

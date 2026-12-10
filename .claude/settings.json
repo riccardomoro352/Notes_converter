@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env*)",
+      "Edit(**/.env)",
+      "Edit(**/.env*)",
+      "Bash(*python*core_engine*)",
+      "Bash(py *core_engine*)",
+      "Bash(*py.exe*core_engine*)",
+      "PowerShell(*python*core_engine*)",
+      "PowerShell(py *core_engine*)",
+      "PowerShell(*py.exe*core_engine*)"
+    ],
+    "allow": [
+      "Bash(typst compile *)",
+      "Bash(typst query *)",
+      "Bash(python -m strumenti_revisione.*)",
+      "PowerShell(typst compile *)",
+      "PowerShell(typst query *)",
+      "PowerShell(python -m strumenti_revisione.*)"
+    ]
+  }
+}

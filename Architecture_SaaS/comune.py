@@ -24,7 +24,30 @@ CARTELLA_PROMPT = BASE_DIR / "prompts"
 FILE_LOG = BASE_DIR / "error_log.json"
 CARTELLA_OUTPUT = BASE_DIR / "test_outputs"  # qui finiscono le cartelle temp_job_*
 
-load_dotenv(BASE_DIR / ".env")
+
+# ==========================================
+# MODALITÀ OFFLINE (NOTES_OFFLINE=1)
+# ==========================================
+# Per gli strumenti che lavorano solo su job già fatti (revisione con Claude Code): nessun servizio a pagamento.
+# Il client Gemini non viene creato, Mathpix si legge solo dalla cache su disco, .env non viene letto.
+class ErroreModalitaOffline(RuntimeError):
+    """Chiamata a un servizio a pagamento con la modalità offline attiva."""
+
+
+def modalita_offline():
+    return os.getenv("NOTES_OFFLINE", "").strip() == "1"
+
+
+def vieta_se_offline(servizio):
+    """Solleva ErroreModalitaOffline se la modalità offline è attiva."""
+    if modalita_offline():
+        raise ErroreModalitaOffline(
+            f"{servizio}: chiamata bloccata, modalità offline attiva (NOTES_OFFLINE=1). "
+            f"In questa modalità non si usano servizi a pagamento; Mathpix si legge solo dalla cache su disco.")
+
+
+if not modalita_offline():
+    load_dotenv(BASE_DIR / ".env")
 
 MODELLO = "gemini-3.8-flash"
 TIMEOUT_GEMINI_MS = 300_000        # una singola richiesta (le pagine dense richiedono molto output)
@@ -42,10 +65,26 @@ ATTESA_MAX_429_S = 90
 THINKING = {"riparazione": "LOW"}  # correggere la sintassi di un blocco non richiede un ragionamento lungo
 
 log = logging.getLogger("notes_converter")
-client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY"),
-    http_options=types.HttpOptions(timeout=TIMEOUT_GEMINI_MS),
-)
+
+
+def crea_client_gemini():
+    """Il client Gemini. In modalità offline non viene mai creato."""
+    vieta_se_offline("Gemini")
+    return genai.Client(
+        api_key=os.getenv("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(timeout=TIMEOUT_GEMINI_MS),
+    )
+
+
+class _ClientOffline:
+    """Al posto del client in modalità offline: qualunque uso solleva ErroreModalitaOffline."""
+
+    def __getattr__(self, nome):
+        vieta_se_offline("Gemini")
+        raise AttributeError(nome)  # modalità disattivata dopo l'import: il client vero non esiste
+
+
+client = _ClientOffline() if modalita_offline() else crea_client_gemini()
 
 
 def configura_log(livello=logging.INFO):
@@ -144,6 +183,7 @@ def chiedi_gemini(fase, contents, system, schema):
       in `contents` solo le parti variabili permette la cache implicita del prefisso.
     - schema: modello Pydantic della risposta.
     """
+    vieta_se_offline("Gemini")  # anche se la modalità è stata attivata dopo l'import
     thinking = THINKING.get(fase)
     config = types.GenerateContentConfig(
         system_instruction=system,

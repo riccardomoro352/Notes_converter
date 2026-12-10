@@ -49,7 +49,8 @@ from pydantic import BaseModel
 
 from comune import (
     BASE_DIR, CARTELLA_OUTPUT, CODICI_RITENTABILI, FILE_LOG, TENTATIVI_API, ApiBloccata,
-    api_bloccata, attesa_backoff, carica_prompt, carica_skill, chiedi_gemini, configura_log, log, riapri_api,
+    api_bloccata, attesa_backoff, carica_prompt, carica_skill, chiedi_gemini, configura_log, log, modalita_offline,
+    riapri_api, vieta_se_offline,
 )
 from costi import nel_contesto, nuova_run, registro
 from disegni import (
@@ -376,12 +377,13 @@ def estrai_testo_mathpix(percorso_png, tag):
         if geometria_in_cache.exists():
             log.info(f"   {tag} ♻️ Mathpix: pagina già letta, uso la cache.")
             return testo, json.loads(geometria_in_cache.read_text(encoding="utf-8"))
-        if not RILEGGI_SENZA_GEOMETRIA:
+        if not RILEGGI_SENZA_GEOMETRIA or modalita_offline():
             log.info(f"   {tag} ♻️ Mathpix: pagina già letta, uso la cache (senza posizioni delle righe).")
             return testo, None
         log.info(f"   {tag} 📐 Mathpix: pagina in cache senza le posizioni delle righe, la rileggo una volta.")
     else:
         testo = None
+    vieta_se_offline(f"Mathpix ({percorso_png.name} non è nella cache)")
 
     headers = {"app_id": MATHPIX_APP_ID, "app_key": MATHPIX_APP_KEY}
     formato, dati = immagine_per_mathpix(dati_png)

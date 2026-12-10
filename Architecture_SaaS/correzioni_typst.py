@@ -35,7 +35,9 @@ _LATEX_A_TYPST = {
     "hbar": "planck", "star": "star",
     "cdot": "dot", "times": "times",
     "to": "arrow.r", "rightarrow": "arrow.r", "leftarrow": "arrow.l",
-    "longrightarrow": "arrow.r.long", "Rightarrow": "=>",
+    "longrightarrow": "arrow.r.long", "longleftarrow": "arrow.l.long", "Rightarrow": "=>",
+    "otimes": "times.o", "oplus": "plus.o", "ominus": "minus.o", "odot": "dot.o",
+    "bigotimes": "times.o.big", "bigoplus": "plus.o.big", "ltimes": "times.l", "rtimes": "times.r",
     "Longrightarrow": "arrow.r.double.long", "implies": "arrow.r.double.long",
     "leftrightarrow": "<->", "Leftrightarrow": "<=>", "iff": "<==>",
     "leq": "<=", "le": "<=", "geq": ">=", "ge": ">=", "neq": "!=", "ne": "!=",
@@ -57,7 +59,17 @@ _NOMI_LATEX = {
     "diff": "partial", "oint": "integral.cont", "varepsilon": "epsilon", "varphi": "phi", "vartheta": "theta.alt",
     "circ": "compose", "gtrless": "gt.lt", "leq": "lt.eq", "geq": "gt.eq", "lteq": "lt.eq", "gteq": "gt.eq",
     "neq": "eq.not",
+    "longrightarrow": "arrow.r.long", "longleftarrow": "arrow.l.long", "rightarrow": "arrow.r", "leftarrow": "arrow.l",
+    "Rightarrow": "arrow.r.double", "Longrightarrow": "arrow.r.double.long", "Leftrightarrow": "arrow.l.r.double",
+    "otimes": "times.o", "oplus": "plus.o", "ominus": "minus.o", "odot": "dot.o", "bigotimes": "times.o.big",
+    "bigoplus": "plus.o.big", "ltimes": "times.l", "rtimes": "times.r",
 }
+
+# Da Typst 0.14 il modificatore `.circle` dei simboli cerchiati si chiama `.o` (⊗ times.o, ⊕ plus.o, ⊙ dot.o);
+# "direct.plus" / "direct.sum" (somma diretta) e "tensor.product" non esistono.
+_RX_CERCHIATI = re.compile(r"(?<![\w.])(plus|minus|times|dot|div|slash|eq|ast)\.circle(?![\w])")
+_NOMI_CERCHIATI = {"direct.plus": "plus.o", "direct.sum": "plus.o", "direct.times": "times.o",
+                   "direct.product": "times.o", "tensor.product": "times.o"}
 
 # (pattern, sostituzione, descrizione leggibile per il trainer)
 _SOSTITUZIONI = [
@@ -72,6 +84,12 @@ _SOSTITUZIONI = [
     # a `_`: `diff_mu` e `oint_(C)` devono essere corretti.
     (re.compile(r"(?<![\w.])(" + "|".join(_NOMI_LATEX) + r")(?![A-Za-z0-9.])"), lambda m: _NOMI_LATEX[m.group(1)],
      "nomi LaTeX senza \\ (diff, oint, varepsilon, varphi, circ, leq, geq, neq, gtrless...) -> equivalenti Typst"),
+    (_RX_CERCHIATI, r"\1.o", "simboli cerchiati: times.circle, plus.circle... -> times.o, plus.o..."),
+    (re.compile(r"(?<![\w.\"])(" + "|".join(map(re.escape, sorted(_NOMI_CERCHIATI, key=len, reverse=True)))
+                + r")(?![\w.])"), lambda m: _NOMI_CERCHIATI[m.group(1)],
+     "direct.plus, direct.sum, tensor.product -> plus.o, times.o"),
+    # `mid` da solo (il \mid di LaTeX, "tale che") in Typst è una funzione e verrebbe stampato come parola: è `divides`.
+    (re.compile(r"(?<![\w.])\\?mid(?![\w.(])"), "divides", "mid da solo (\\mid) -> divides"),
     (re.compile(r"\barrow\.b\.zigzag\b"), "↯", "arrow.b.zigzag -> ↯"),
     (re.compile(r'\boperatorname\(\s*([A-Za-z]+)\s*\)'), r'op("\1")', 'operatorname(X) -> op("X")'),
     (re.compile(r"\boperatorname\("), "op(", "operatorname( -> op("),

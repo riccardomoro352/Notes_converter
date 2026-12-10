@@ -15,6 +15,12 @@ sulla stessa riga se c'è posto, altrimenti uno sotto l'altro.
 - Le frecce tra blocchi hanno un verso che va rispettato: un commento che con ⇐ o ← indica le formule alla sua
   sinistra è un blocco con `a_destra` = true e la freccia all'inizio del testo, esattamente col verso della foto.
   Il programma lo tiene di fianco alle formule; se non c'è posto lo mette sotto e gira la freccia verso l'alto.
+- Lo stesso vale per le graffe: una graffa chiusa `}` che raccoglie delle righe e indica una frase alla sua destra
+  (rcases) → la frase è il blocco successivo con `a_destra` = true. Il programma la tiene accanto alla graffa, andando a
+  capo se serve, mai sotto. Non ripetere le righe della graffa nel blocco del testo che le introduce: ogni formula
+  compare una volta sola.
+- Testo seguito sulla stessa riga da una formula o da un riquadro ("Pauli-Lubanski vector ... con [riquadro]"):
+  testo, poi il blocco a destra con `a_destra` = true. Il programma li stampa uno dopo l'altro da sinistra, senza vuoti.
 
 Esempio: "(iγ^μ∂_μ − m)ψ = 0 ⟶ [riquadro (i∂̸ − m)ψ = 0]" su una riga → blocco formula, poi blocco risultato con
 `a_destra` = true (la freccia ⟶ in fondo alla formula o all'inizio del risultato, non in entrambi).

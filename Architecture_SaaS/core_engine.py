@@ -5,7 +5,7 @@ contenuto e lo ordina in blocchi logici (documento.py); l'impaginazione è fissa
 template (typst_utils.py). Gemini non scrive mai codice di layout.
 
 Pipeline per ogni pagina (le pagine girano in parallelo):
-  1. Mathpix: testo e formule (in cache su disco: la stessa pagina non si ripaga)
+  1. Mathpix: testo e formule, con la posizione di ogni riga (in cache su disco: la stessa pagina non si ripaga)
   2. Gemini "contenuto": blocchi logici + riquadri dei disegni, in una sola chiamata
   3. Gemini "svg": tutti i disegni della pagina in una sola chiamata, solo se ce ne sono.
      Gli SVG che non superano il confronto geometrico locale cedono il posto all'originale ripulito
@@ -22,10 +22,12 @@ Moduli collegati:
   correzioni_typst.py    correzioni deterministiche del codice Typst
   memoria_*.py           regole apprese e riparazioni note
   disegni.py             pulizia dei ritagli, render SVG e confronto geometrico (zero token)
+  geometria.py           posizioni delle righe di Mathpix: blocchi a destra o sotto decisi dalla pagina (zero token)
   prompts/*.txt          testi dei prompt
 """
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -46,13 +48,14 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 from comune import (
-    BASE_DIR, CARTELLA_OUTPUT, CODICI_RITENTABILI, FILE_LOG, TENTATIVI_API,
-    attesa_backoff, carica_prompt, carica_skill, chiedi_gemini, configura_log, log,
+    BASE_DIR, CARTELLA_OUTPUT, CODICI_RITENTABILI, FILE_LOG, TENTATIVI_API, ApiBloccata,
+    api_bloccata, attesa_backoff, carica_prompt, carica_skill, chiedi_gemini, configura_log, log, riapri_api,
 )
 from costi import nel_contesto, nuova_run, registro
 from disegni import (
     confronto_geometrico, estrai_svg, pulisci_ritaglio, renderizza_svg, su_bianco, verifica_viewbox,
 )
+from geometria import affiancamenti_dubbi, correggi_affiancamenti, righe_da_risposta, sistema_dentro
 from documento import Blocco, normalizza_blocco, note_scollegate, parole_mancanti, rendi_blocco, rendi_blocchi, togli_doppioni
 from memoria_regole import MemoriaRegole, carica_regole
 from memoria_riparazioni import MemoriaRiparazioni
@@ -69,13 +72,20 @@ MATHPIX_APP_ID = os.getenv("MATHPIX_APP_ID")
 MATHPIX_APP_KEY = os.getenv("MATHPIX_APP_KEY")
 MATHPIX_URL = "https://api.mathpix.com/v3/text"
 MATHPIX_TIMEOUT_S = 60
+ATTESA_429_MATHPIX_S = 60      # il limite di Mathpix è al minuto
 MAX_PNG_MATHPIX = 3 * 1024 * 1024  # oltre, si invia un JPEG: il limite di Mathpix è ~5 MiB sulla richiesta in base64
 
 CARTELLA_CACHE_MATHPIX = BASE_DIR / "cache_mathpix"
+# Pagine lette da Mathpix prima che il programma chiedesse anche le posizioni delle righe: True = si rileggono una volta
+# (una chiamata Mathpix per pagina, poi resta in cache); False = si usa solo il testo in cache, senza geometria.
+RILEGGI_SENZA_GEOMETRIA = True
 
 USA_MATHPIX = True             # False = Gemini trascrive testo e formule direttamente dalla foto
 USA_SELF_HEALING = True        # riparazione automatica degli errori di compilazione
 USA_CONTROLLO_VISIVO = True    # 1 revisione per pagina. Senza, i disegni restano gli originali ripuliti
+# La revisione è la chiamata più cara: True = solo sulle pagine con segnali di problemi (vedi motivi_revisione),
+# False = su tutte le pagine.
+REVISIONE_SOLO_SE_SERVE = True
 USA_SVG = True                 # False = sempre i disegni originali ripuliti (una chiamata in meno)
 # Quanto deve somigliare un SVG all'originale per arrivare alla revisione, che poi decide guardando il confronto:
 #   "severa"     il controllo geometrico locale scarta anche piccoli scostamenti
@@ -90,7 +100,16 @@ MAX_RENDER_CONTROLLO = 3       # fogli renderizzati inviati al controllo visivo
 MARGINE_X_PT = 2.2 / 2.54 * 72  # margine laterale del template, in punti
 MARGINE_RITAGLIO = 0.03        # attorno al riquadro di Gemini (frazione del lato lungo della pagina)
 
-MAX_PAGINE_PARALLELE = 3       # occhio ai rate limit dell'account Gemini
+# Pagine elaborate insieme. Quasi tutto il tempo di una pagina è attesa delle risposte di Gemini, quindi se ne possono
+# tenere molte in corso: Tier 1 regge 1.000 richieste e 2 milioni di token al minuto, Mathpix 200 richieste al minuto.
+# Il lavoro del PC (Typst) ha un suo limite a parte (MAX_TYPST_PARALLELI in typst_utils.py). Più pagine insieme =
+# meno riparazioni imparate da una pagina e riusate gratis sulle successive della stessa run.
+MAX_PAGINE_PARALLELE = 20
+# Cache implicita di Gemini: le istruzioni fisse (stesse per tutte le pagine) costano il 10% se un'altra chiamata le
+# ha appena lette. Le chiamate partite insieme non la trovano mai: la prima chiamata di lettura e la prima di
+# revisione vanno da sole, le altre pagine aspettano che finiscano (Mathpix e tutto il resto girano lo stesso).
+APRIPISTA_CACHE = True
+ATTESA_APRIPISTA_S = 300       # oltre, le altre pagine partono comunque
 MAX_GIRI_IMPAGINAZIONE = 4     # letture dei fogli per decidere dove una pagina continua sotto la precedente
 # Documenti di più pagine: copertina (titolo chiesto all'utente) e indice digitale in testa, capitolo in corso
 # nell'intestazione e numeri di pagina del PDF finale. Copertina e indice scritti a mano vengono tolti.
@@ -175,6 +194,35 @@ def apri_immagine(percorso):
         return im.copy()
 
 
+class Apripista:
+    """Per ogni fase, la prima chiamata a Gemini parte da sola e le altre aspettano che sia finita (anche se fallisce).
+
+    Così dalla seconda pagina in poi il prefisso delle istruzioni è già nella cache implicita di Gemini e si paga
+    a prezzo ridotto. Una per documento: tutte le pagine condividono la stessa.
+    """
+
+    def __init__(self, attesa_max=ATTESA_APRIPISTA_S):
+        self.attesa_max = attesa_max
+        self._lock = threading.Lock()
+        self._fasi = {}  # fase -> Event, impostato quando la prima chiamata della fase è finita
+
+    @contextlib.contextmanager
+    def turno(self, fase):
+        with self._lock:
+            finita = self._fasi.get(fase)
+            prima = finita is None
+            if prima:
+                finita = self._fasi[fase] = threading.Event()
+        if not prima:
+            finita.wait(self.attesa_max)
+            yield
+            return
+        try:
+            yield
+        finally:
+            finita.set()
+
+
 def elenca_blocchi(blocchi):
     """I blocchi numerati, in JSON, per i prompt di riparazione e revisione."""
     return "\n".join(f"[{i}] {b.model_dump_json(exclude_defaults=True)}" for i, b in blocchi)
@@ -217,11 +265,19 @@ class Pagina:
     riquadri: dict = field(default_factory=dict)   # N -> (centro x, larghezza) nella foto, in frazione della pagina
     blocchi: list = field(default_factory=list)
     grezzi: list = field(default_factory=list)     # blocchi irrecuperabili, stampati senza interpretarli
+    riparati: int = 0  # blocchi mandati alla riparazione di Gemini (le riparazioni già note non contano)
     testo_mathpix: str = ""
+    righe_mathpix: list = field(default_factory=list)  # geometria.Riga: posizione di ogni riga letta da Mathpix
     numero_originale: str = ""  # numero di pagina scritto sugli appunti
     compattezza: int = 0        # livello di COMPATTEZZA scelto da compatta_pagina
     multipagina: bool = False   # documento con copertina e indice: intestazione e numeri sono del documento
     scartata: bool = False      # copertina o indice scritti a mano: non finisce nel documento
+    senza_revisione: bool = False  # revisione o riparazione saltate perché Gemini non accettava più chiamate
+    apripista: Apripista = None  # condiviso dalle pagine del documento (vedi APRIPISTA_CACHE)
+
+    def turno(self, fase):
+        """Da usare attorno alle chiamate con istruzioni lunghe: vedi Apripista."""
+        return self.apripista.turno(fase) if self.apripista else contextlib.nullcontext()
 
     @property
     def nome(self):
@@ -305,18 +361,34 @@ def immagine_per_mathpix(dati_png):
     return "image/jpeg", buffer.getvalue()
 
 
+def _geometria_mathpix(dati):
+    """La parte della risposta di Mathpix con le posizioni delle righe, da salvare in cache."""
+    return {k: dati.get(k) for k in ("image_width", "image_height", "auto_rotate_degrees", "line_data")}
+
+
 def estrai_testo_mathpix(percorso_png, tag):
+    """(testo, geometria): il testo letto da Mathpix e le posizioni delle sue righe (None se non disponibili)."""
     dati_png = percorso_png.read_bytes()
     in_cache = CARTELLA_CACHE_MATHPIX / f"{hashlib.sha256(dati_png).hexdigest()}.txt"
+    geometria_in_cache = in_cache.with_suffix(".righe.json")
     if in_cache.exists():
-        log.info(f"   {tag} ♻️ Mathpix: pagina già letta, uso la cache.")
-        return in_cache.read_text(encoding="utf-8")
+        testo = in_cache.read_text(encoding="utf-8")
+        if geometria_in_cache.exists():
+            log.info(f"   {tag} ♻️ Mathpix: pagina già letta, uso la cache.")
+            return testo, json.loads(geometria_in_cache.read_text(encoding="utf-8"))
+        if not RILEGGI_SENZA_GEOMETRIA:
+            log.info(f"   {tag} ♻️ Mathpix: pagina già letta, uso la cache (senza posizioni delle righe).")
+            return testo, None
+        log.info(f"   {tag} 📐 Mathpix: pagina in cache senza le posizioni delle righe, la rileggo una volta.")
+    else:
+        testo = None
 
     headers = {"app_id": MATHPIX_APP_ID, "app_key": MATHPIX_APP_KEY}
     formato, dati = immagine_per_mathpix(dati_png)
     payload = {
         "src": f"data:{formato};base64," + base64.b64encode(dati).decode("ascii"),
         "formats": ["text"],
+        "include_line_data": True,
         "math_inline_delimiters": ["$", "$"],
         "math_display_delimiters": ["\\[", "\\]"],
     }
@@ -333,23 +405,43 @@ def estrai_testo_mathpix(percorso_png, tag):
                 if "error" in dati:
                     registro().fallita("mathpix", addebito_incerto=False)
                     log.error(f"   {tag} ❌ Mathpix: {dati['error']}")
-                    return None
-                testo = dati.get("text", "")
-                registro().mathpix(testo)
-                log.info(f"   {tag} ✅ Mathpix OK: {len(testo)} caratteri.")
-                if testo:
-                    CARTELLA_CACHE_MATHPIX.mkdir(exist_ok=True)
-                    in_cache.write_text(testo, encoding="utf-8")
-                return testo
+                    return testo, None
+                nuovo = dati.get("text", "")
+                registro().mathpix(nuovo)
+                geometria = _geometria_mathpix(dati)
+                log.info(f"   {tag} ✅ Mathpix OK: {len(nuovo)} caratteri, {len(dati.get('line_data') or [])} righe.")
+                CARTELLA_CACHE_MATHPIX.mkdir(exist_ok=True)
+                if nuovo and testo is None:
+                    in_cache.write_text(nuovo, encoding="utf-8")
+                if nuovo:
+                    geometria_in_cache.write_text(json.dumps(geometria, ensure_ascii=False), encoding="utf-8")
+                # Una pagina già in cache tiene il suo testo: cambia solo la geometria, non ciò che legge Gemini.
+                return (testo if testo is not None else nuovo), geometria
             registro().fallita("mathpix", addebito_incerto=False)
             if r.status_code not in CODICI_RITENTABILI:
                 log.error(f"   {tag} ❌ Mathpix HTTP {r.status_code}: {r.text[:200]}")
-                return None
+                return testo, None
             ultimo_errore = f"HTTP {r.status_code}"
+            if r.status_code == 429:  # "http_max_requests": 200 richieste al minuto per chiave
+                if tentativo < TENTATIVI_API - 1:
+                    log.warning(f"   {tag} ⏳ Mathpix: troppe richieste (429), riprovo tra un minuto...")
+                    time.sleep(ATTESA_429_MATHPIX_S + attesa_backoff(0))
+                continue
         if tentativo < TENTATIVI_API - 1:
             time.sleep(attesa_backoff(tentativo))
     log.error(f"   {tag} ❌ Mathpix non raggiungibile: {ultimo_errore}")
-    return None
+    return testo, None
+
+
+def affianca_da_geometria(pagina, fase):
+    """Impaginazione decisa dalle posizioni delle righe di Mathpix dove sono nette (vedi geometria.py): blocchi a
+    destra o sotto, testo dei risultati sopra o sotto la cornice, formule scritte in colonna."""
+    pagina.blocchi, correzioni = correggi_affiancamenti(pagina.blocchi, pagina.righe_mathpix)
+    pagina.blocchi, interne = sistema_dentro(pagina.blocchi, pagina.righe_mathpix)
+    dettagli = [f"{i} {'a destra' if lato == 'destra' else 'sotto'}" for i, lato in correzioni]
+    dettagli += [f"{i} {cosa}" for i, cosa in interne]
+    if dettagli:
+        log.info(f"   {pagina.tag} 📐 Posizioni dalla pagina ({fase}): blocchi {', '.join(dettagli)}.")
 
 
 # ==========================================
@@ -361,10 +453,11 @@ def estrai_contenuto(pagina, img):
     else:
         richiesta = "Testo Mathpix non disponibile: leggi tu testo e formule direttamente dalla foto."
 
-    risultato = chiedi_gemini(
-        "contenuto", [pagina.memoria.blocco_pertinenti(pagina.testo_mathpix) + richiesta, img],
-        PROMPT_CONTENUTO + pagina.memoria.blocco_sistema(), ContenutoPagina,
-    )
+    with pagina.turno("contenuto"):
+        risultato = chiedi_gemini(
+            "contenuto", [pagina.memoria.blocco_pertinenti(pagina.testo_mathpix) + richiesta, img],
+            PROMPT_CONTENUTO + pagina.memoria.blocco_sistema(), ContenutoPagina,
+        )
     if pagina.multipagina and risultato.tipo_pagina != "appunti":
         pagina.scartata = True
         log.info(f"   {pagina.tag} ⏭️ Pagina di {risultato.tipo_pagina} scritta a mano: tolta "
@@ -613,6 +706,7 @@ def rendi_compilabile(pagina):
         if errore and not ripara_in_locale(pagina, i, errore):
             guasti[i] = errore
     originali = {i: pagina.blocchi[i] for i in guasti}
+    pagina.riparati += len(guasti)
     for giro in range(MAX_GIRI_RIPARAZIONE if USA_SELF_HEALING else 0):
         if not guasti:
             break
@@ -621,6 +715,7 @@ def rendi_compilabile(pagina):
         try:
             guasti = ripara_blocchi(pagina, guasti)
         except Exception as e:
+            pagina.senza_revisione |= isinstance(e, ApiBloccata)
             log.error(f"   {pagina.tag} ❌ Riparazione fallita: {e}")
             break
     for i in guasti:
@@ -644,6 +739,35 @@ def fuori_margine(pdf):
     return trovati
 
 
+def motivi_revisione(pagina):
+    """Segnali che la pagina può avere errori che solo la revisione (foto + render) vede. Lista vuota = pagina pulita.
+
+    Tutto locale, nessuna chiamata: senza segnali la revisione si salta e si risparmia la chiamata più cara.
+    """
+    motivi = []
+    if not pagina.testo_mathpix:
+        motivi.append("testo letto senza Mathpix")
+    mancanti = parole_mancanti(pagina.testo_mathpix, pagina.blocchi)
+    if mancanti:
+        motivi.append(f"{len(mancanti)} parole di Mathpix assenti")
+    if pagina.riparati:
+        motivi.append(f"{pagina.riparati} blocchi riparati")
+    if pagina.grafici:
+        motivi.append(f"{len(pagina.grafici)} disegni")
+    # Gli affiancamenti confermati dalle posizioni delle righe di Mathpix sono già sistemati (affianca_da_geometria).
+    dubbi = affiancamenti_dubbi(pagina.blocchi, pagina.righe_mathpix)
+    if dubbi:
+        motivi.append(f"{len(dubbi)} blocchi affiancati non confermati dalla pagina")
+    if any(note_scollegate(b) for b in pagina.blocchi):
+        motivi.append("note di formula non collegate")
+    try:
+        if fuori_margine(pagina.cartella / f"{pagina.nome}.pdf"):
+            motivi.append("testi fuori dai margini")
+    except Exception:  # PDF illeggibile: meglio rivedere
+        motivi.append("PDF della pagina non leggibile")
+    return motivi
+
+
 def rivedi_pagina(pagina, img):
     """Una chiamata che controlla completezza, correttezza e SVG. Tutto il resto è locale."""
     svg = sorted(pagina.confronti)
@@ -665,9 +789,11 @@ def rivedi_pagina(pagina, img):
                      "FOTO ORIGINALE:", img, "RENDER DEL PDF:", *render]
         for n in svg:
             contenuti += [f"CONFRONTO disegno {n}:", pagina.confronti[n]]
-        revisione = chiedi_gemini("revisione", contenuti,
-                                  PROMPT_REVISIONE + pagina.memoria.blocco_sistema(), Revisione)
+        with pagina.turno("revisione"):
+            revisione = chiedi_gemini("revisione", contenuti,
+                                      PROMPT_REVISIONE + pagina.memoria.blocco_sistema(), Revisione)
     except Exception as e:
+        pagina.senza_revisione |= isinstance(e, ApiBloccata)
         log.warning(f"   {pagina.tag} ⚠️ Revisione fallita, tengo la versione attuale: {e}")
         revisione = Revisione(modifiche=[], disegni_infedeli=[  # SVG mai visti da nessuno: via
             DisegnoInfedele(numero=n, difetto="revisione non riuscita") for n in svg])
@@ -713,26 +839,44 @@ def applica_revisione(pagina, modifiche):
 
 
 def elabora_pagina(pagina):
+    if api_bloccata():
+        return False  # Gemini non accetta più chiamate: inutile leggere la pagina
     log.info(f"➡️  {pagina.tag} Avvio...")
     try:
         img = apri_immagine(pagina.img)
-        pagina.testo_mathpix = (estrai_testo_mathpix(pagina.img, pagina.tag) if USA_MATHPIX else None) or ""
+        testo, geometria = estrai_testo_mathpix(pagina.img, pagina.tag) if USA_MATHPIX else (None, None)
+        pagina.testo_mathpix = testo or ""
+        pagina.righe_mathpix = righe_da_risposta(geometria)
+        if geometria:
+            (pagina.cartella / f"{pagina.nome}_righe.json").write_text(
+                json.dumps(geometria, ensure_ascii=False), encoding="utf-8")
         disegni = estrai_contenuto(pagina, img)
         if pagina.scartata:
             return True
+        affianca_da_geometria(pagina, "lettura")
         grezzi = ritaglia_disegni(img, disegni, pagina)
         collega_disegni(pagina)
         vettorializza(pagina, grezzi)
         if not rendi_compilabile(pagina):
             return False
         if USA_CONTROLLO_VISIVO:
-            rivedi_pagina(pagina, img)
+            motivi = motivi_revisione(pagina)
+            if motivi or not REVISIONE_SOLO_SE_SERVE:
+                if REVISIONE_SOLO_SE_SERVE:
+                    log.info(f"   {pagina.tag} 🔍 Revisione necessaria: {', '.join(motivi)}.")
+                rivedi_pagina(pagina, img)
+                affianca_da_geometria(pagina, "revisione")
+            else:
+                log.info(f"   {pagina.tag} ⏭️ Revisione saltata: nessun segnale di problemi.")
         compatta_pagina(pagina)
         (pagina.cartella / f"{pagina.nome}.json").write_text(
             json.dumps([b.model_dump() for b in pagina.blocchi], indent=1, ensure_ascii=False), encoding="utf-8")
         return True
     except Exception as e:
-        log.exception(f"   {pagina.tag} ❌ Errore non gestito, pagina saltata: {e}")
+        if isinstance(e, ApiBloccata):
+            log.warning(f"   {pagina.tag} ⛔ Pagina saltata: Gemini non accetta più chiamate.")
+        else:
+            log.exception(f"   {pagina.tag} ❌ Errore non gestito, pagina saltata: {e}")
         return False
     finally:
         for prova in pagina.cartella.glob(f"prova_{pagina.num}.*"):
@@ -831,7 +975,7 @@ def processa_documento(file_input, copertina=None):
     with nuova_run() as costi:
         try:
             pdf = _converti(immagini, cartella, job_id, multipagina, copertina or {})
-            if pdf:
+            if pdf and not api_bloccata():
                 manutenzione_memoria()
             return pdf
         finally:
@@ -843,12 +987,15 @@ def processa_documento(file_input, copertina=None):
 
 
 def _converti(immagini, cartella, job_id, multipagina=False, copertina=None):
+    riapri_api()
     # Regole lette una volta: le generali formano un prompt di sistema identico per tutte le pagine.
     memoria = MemoriaRegole(carica_regole())
     riparazioni = MemoriaRiparazioni()
     log.info(f"🧠 Memoria: {len(memoria.generali)} regole generali, {len(memoria.specifiche)} specifiche, "
              f"{len(riparazioni)} riparazioni note.")
-    pagine = [Pagina(num=i, img=p, cartella=cartella, memoria=memoria, riparazioni=riparazioni, multipagina=multipagina)
+    apripista = Apripista() if APRIPISTA_CACHE and len(immagini) > 1 else None
+    pagine = [Pagina(num=i, img=p, cartella=cartella, memoria=memoria, riparazioni=riparazioni,
+                     multipagina=multipagina, apripista=apripista)
               for i, p in enumerate(immagini, 1)]
 
     with ThreadPoolExecutor(max_workers=MAX_PAGINE_PARALLELE) as pool:
@@ -861,6 +1008,12 @@ def _converti(immagini, cartella, job_id, multipagina=False, copertina=None):
     saltate = [p.num for p, ok in zip(pagine, esiti) if not ok]
     if saltate:
         log.warning(f"⚠️ Pagine non convertite: {saltate}")
+    if api_bloccata():
+        incomplete = [p.num for p, ok in zip(pagine, esiti) if ok and p.senza_revisione]
+        log.error(f"\n⛔ Run interrotta da Gemini: {api_bloccata()}\n"
+                  f"   Pagine convertite: {len(pagine_ok)}/{len(pagine)}"
+                  + (f"; senza revisione o riparazione completa: {incomplete}" if incomplete else "") + ".\n"
+                  f"   Risolto il blocco, rilancia lo stesso PDF: le letture di Mathpix sono in cache e non si ripagano.")
     if not pagine_ok:
         log.error("❌ ERRORE CRITICO: nessuna pagina convertita, niente da compilare.")
         return None
@@ -917,7 +1070,7 @@ def manutenzione_memoria():
 # ==========================================
 if __name__ == "__main__":
     configura_log()
-    file_test = BASE_DIR / "test_inputs" / "Test multipagina" / "Appunti_TEORICA_1_p06-08.pdf"
+    file_test = BASE_DIR / "test_inputs" / "Test multipagina" / "Appunti_TEORICA_1_p09-11.pdf"
     if file_test.exists():
         processa_documento(file_test)
     else:

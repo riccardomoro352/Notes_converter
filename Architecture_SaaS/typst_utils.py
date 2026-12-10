@@ -1,8 +1,10 @@
 """Template della dispensa, compilazione Typst e lettura dei suoi errori (nessuna dipendenza da API o .env)."""
 
 import json
+import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 # Layout fisso di ogni pagina. Il corpo generato contiene solo chiamate ai comandi #b-...: i testi arrivano
@@ -68,12 +70,13 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let _testo(..a) = { let b = _pos(a).join[]; let c = a.named().at("fill", default: none); if c == none { b } else { text(fill: c, b) } }
 #let _forma(..a) = { let b = _pos(a); if b.len() == 0 { sym.square.filled } else { box(stroke: 0.6pt, inset: (x: 3pt), outset: (y: 3pt), b.join[ ]) } }
 #let _ambito = (
-  rosso: _colore(rgb("c0392b")), blu: _colore(rgb("1f5fbf")), verde: _colore(rgb("138d75")),
+  rosso: _colore(rgb("c0392b")), blu: _colore(rgb("1f5fbf")), verde: _colore(rgb("138d75")), nero: _colore(black),
   ket: psi => $|#psi ⟩$, bra: psi => $⟨ #psi|$, braket: (psi, phi) => $⟨ #psi | #phi ⟩$,
   valutato: (e, ..c) => $lr(#e mid(|))_(#c.pos().join[, ])$,
   // Barra di Feynman (∂̸, p̸) e graffa a destra di un sistema.
   slash: x => math.cancel(x, length: 90%, stroke: 0.6pt, angle: 20deg),
-  rcases: (..r) => math.cases(reverse: true, ..r),
+  // `delim: "}"` scritto per abitudine: la graffa a destra è già rcases (con delim la girerebbe di nuovo).
+  rcases: (..r) => { let n = r.named(); let _ = n.remove("delim", default: none); math.cases(reverse: true, ..n, ..r.pos()) },
   evidenza: (..e) => math.display(e.pos().join[, ]), senza: (..e) => e.pos().join[, ], annota: (n, ..e) => e.pos().join[, ], riga: _ => [],
   grid: _solo, table: _solo, stack: _solo, columns: _solo, place: _solo, move: _solo, rotate: _solo,
   scale: _solo, pad: _solo, align: _solo, block: _solo, hide: _solo, figure: _solo, page: _solo,
@@ -232,6 +235,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // grandezza delle formule è la stessa in tutto il documento. Si rimpicciolisce solo un pezzo che non entra nemmeno da
 // solo nella riga. Ogni riga è un blocco a sé, così una derivazione lunga continua sul foglio dopo invece di lasciare
 // un vuoto; l'allineamento sul segno = lo calcola il template misurando le righe.
+#let _rx-relazione = regex("^(=|<|>|:=|!=|≤|≥|≈|≡|∝|→|⟶|⇒|⟹|⇔|⟺|-->|->|==>|=>|approx|equiv|prop|tilde\\.op|eq\\.def|arrow\\.)")
 #let _fa(f) = _bl(0.9em, 0.9em, width: 100%, layout(s => {
   let W = s.width
   // Misure con i segni veri: un cerchio o un riquadro allargano un po' il pezzo che contengono.
@@ -272,13 +276,23 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   }
   // Ogni riga divisa nel punto di allineamento: (a sinistra, a destra). Senza allineamento la riga è centrata.
   let allineata = righe.any(r => r.any(p => p.t.starts-with("&")))
-  let parti = righe.map(r => {
+  // Più righe senza `&`: negli appunti cominciano una sotto l'altra, quindi partono dallo stesso punto. Una riga che
+  // comincia con una relazione ("= ...") continua quella sopra e si allinea alla sua prima relazione.
+  let continua(r) = r.first().t.match(_rx-relazione) != none
+  let parti = if not allineata and righe.len() > 1 {
+    let segue = righe.slice(1).any(continua)
+    righe.map(r => {
+      let k = r.enumerate().position(((i, p)) => i > 0 and p.tipo == "rel")
+      if continua(r) or not segue { ("", unisci(r)) }
+      else if k == none { (unisci(r), "") } else { (unisci(r.slice(0, k)), unisci(r.slice(k))) }
+    })
+  } else { righe.map(r => {
     let j = r.position(p => p.t.starts-with("&"))
     let k = r.enumerate().position(((i, p)) => i > 0 and p.tipo == "rel")
     if j == none and allineata and k != none { (unisci(r.slice(0, k)), unisci(r.slice(k))) }
     else if j == none { if allineata { (unisci(r), "") } else { (none, unisci(r)) } }
     else { (unisci(r.slice(0, j)), (r.at(j).t.slice(1), ..r.slice(j + 1).map(p => p.t)).join(" ")) }
-  })
+  }) }
   // Dove inizia la parte destra di ogni riga: le parti destre partono tutte dallo stesso punto.
   let inizio = parti.map(((a, b)) => if a == none or a.trim() == "" { 0pt } else { largo(a + " " + b) - largo(b) })
   let punto = inizio.fold(0pt, calc.max)
@@ -311,8 +325,15 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let b-sottotitolo(et, testo, formule) = { _voce(2, testo, nota: et); heading(level: 2, supplement: if _pieno(et) { _t(et) } else { none }, _t(testo)); for f in formule { _formula(f) } }
 #let b-paragrafo(et, testo, formule) = block(width: 100%)[#if _pieno(et) [*#_t(et)* ]#_corpo(testo, formule)]
 #let b-formula(et, testo, formule) = b-paragrafo(et, testo, formule)
-#let b-punto(et, testo, formule) = _bl(0.9em, 0.9em, width: 100%, grid(
-  columns: (auto, 1fr), column-gutter: 0.6em, align: left + top, if _pieno(et) { _t(et) } else [•], _corpo(testo, formule)))
+// Il pallino (o il numero) sta sulla prima riga del testo, alla stessa altezza delle lettere anche se la riga contiene
+// formule alte. Senza testo resta in alto, accanto alla formula.
+#let b-punto(et, testo, formule) = _bl(0.9em, 0.9em, width: 100%, {
+  let segno = if _pieno(et) { _t(et) } else [•]
+  if _pieno(testo) { context {
+    let w = measure(segno).width + 0.6em
+    pad(left: w, [#box(width: 0pt, move(dx: -w, box(width: w, segno)))#_corpo(testo, formule)])
+  } } else { grid(columns: (auto, 1fr), column-gutter: 0.6em, align: left + top, segno, _corpo(testo, formule)) }
+})
 #let b-definizione(et, testo, formule) = _riquadro("Definizione", rgb("b7950b"), rgb("fffbe6"), et, testo, formule)
 // Risultato: cornice colorata larga quanto serve. Il nome, dello stesso colore, sta a destra se c'è posto senza
 // aumentare l'altezza; altrimenti sotto.
@@ -327,13 +348,21 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // GAUGE"): si legge prima del nome, come negli appunti. Altrimenti il commento segue il nome ("(plane waves)").
 #let _paroline = ("il", "lo", "la", "l'", "i", "gli", "le", "un", "uno", "una", "di", "del", "dello", "della", "dei",
   "degli", "delle", "da", "dal", "in", "nel", "per", "con", "su", "the", "a", "an", "of", "to", "for", "is", "e")
-#let _introduce(et, testo, formule) = _pieno(et) and _fuori(testo, formule) and {
-  let t = testo.text.trim()
-  t.ends-with(":") or lower(t.split(regex("\\s+")).last()) in _paroline
+// Vale anche senza nome: una frase che finisce con ":" sopra la cornice ("costruendo due nuovi generatori:") resta sopra.
+// Il colore attorno alla frase (#blu[...:]) non conta.
+// Il programma può sapere dalla pagina dove sta la frase rispetto alla cornice (posizioni delle righe di Mathpix): arriva
+// dopo il colore, "blu/sopra", "blu/sotto" o "blu/lato". Senza ("blu") decide la regola qui sotto.
+#let _tinta(colore) = colore.split("/").first()
+#let _posto(colore) = colore.split("/").at(1, default: "auto")
+#let _introduce(et, testo, formule, posto: "auto") = _fuori(testo, formule) and {
+  if posto == "sopra" { true } else if posto in ("sotto", "lato") { false } else {
+    let t = testo.text.trim().trim(regex("[\\]\\s]+"), at: end)
+    t.ends-with(":") or (_pieno(et) and lower(t.split(regex("\\s+")).last()) in _paroline)
+  }
 }
-#let _nome(et, testo, formule, c) = text(fill: c, size: 10pt, {
+#let _nome(et, testo, formule, c, posto: "auto") = text(fill: c, size: 10pt, {
   set par(justify: false)
-  if _introduce(et, testo, formule) { [#text(size: 9.5pt, _t(testo)) #text(weight: "bold", _t(et))] } else {
+  if _introduce(et, testo, formule, posto: posto) { [#text(size: 9.5pt, _t(testo)) #text(weight: "bold", _t(et))] } else {
     let righe = ()
     if _pieno(et) { righe.push(text(weight: "bold", _t(et))) }
     if _fuori(testo, formule) { righe.push(text(size: 9.5pt, _t(testo))) }
@@ -349,20 +378,21 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   pezzi.fold(0pt, calc.max) + 1pt + 24pt
 }
 #let _ris(et, testo, formule, colore, W) = {
-  let c = _cornici.at(colore)
+  let posto = _posto(colore)
+  let c = _cornici.at(_tinta(colore))
   let (by, vuoto) = (9pt, 12pt)
   let largo = calc.min(_cornice-larga(testo, formule), W)
   let dentro = if _fuori(testo, formule) { for f in formule { _formula(f) } } else { _corpo(testo, formule) }
   let cornice = block(width: largo, inset: (x: 12pt, y: by), radius: 3pt, stroke: 1.3pt + c, align(left, dentro))
   if not (_pieno(et) or _fuori(testo, formule)) { return align(center, cornice) }
-  let nome = _nome(et, testo, formule, c)
+  let nome = _nome(et, testo, formule, c, posto: posto)
   // Una frase che introduce il risultato ("⇒ Scegliamo il LORENTZ GAUGE") sta sopra la cornice, come negli appunti.
-  if _introduce(et, testo, formule) { return align(center, stack(spacing: 5pt, box(width: W, align(center, nome)), cornice)) }
+  if _introduce(et, testo, formule, posto: posto) { return align(center, stack(spacing: 5pt, box(width: W, align(center, nome)), cornice)) }
   let accanto = calc.min(measure(nome).width + 1pt, W - largo - vuoto)
   // Il nome può andare a capo, ma non dentro una parola né oltre l'altezza della cornice.
   let parola = _parola(et, testo, formule)
   let alto = measure(cornice, width: W).height
-  let ci-sta = accanto >= calc.min(parola, measure(nome).width) and measure(box(width: calc.max(accanto, 1pt), nome)).height <= alto
+  let ci-sta = posto != "sotto" and accanto >= calc.min(parola, measure(nome).width) and measure(box(width: calc.max(accanto, 1pt), nome)).height <= alto
   align(center, if ci-sta {
     grid(columns: (largo, accanto), column-gutter: vuoto, align: left + horizon, cornice, nome)
   } else { stack(spacing: 5pt, cornice, box(width: 100%, align(center, nome))) })
@@ -370,17 +400,18 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 #let b-risultato(et, testo, formule, colore) = _bl(1.2em, 1.2em, width: 100%, breakable: false, layout(s => _ris(et, testo, formule, colore, s.width)))
 // Risultati consecutivi stanno sulla stessa riga se ognuno ci sta senza mandare a capo le formule; altrimenti uno sotto
 // l'altro. Larghezze provate in ordine: nome a destra, nome sotto su una riga, nome sotto a capo tra le parole.
-#let _ris-misure(et, testo, formule) = {
+#let _ris-misure(et, testo, formule, colore: "nero") = {
+  let posto = _posto(colore)
   let cornice = _cornice-larga(testo, formule)
   if not (_pieno(et) or _fuori(testo, formule)) { return (cornice, cornice, cornice) }
-  let nome = measure(_nome(et, testo, formule, black)).width + 1pt
-  let accanto = if _introduce(et, testo, formule) { calc.max(cornice, nome) } else { cornice + 12pt + nome }  // sopra, mai a lato
+  let nome = measure(_nome(et, testo, formule, black, posto: posto)).width + 1pt
+  let accanto = if _introduce(et, testo, formule, posto: posto) or posto == "sotto" { calc.max(cornice, nome) } else { cornice + 12pt + nome }  // sopra, mai a lato
   (accanto, calc.max(cornice, nome), calc.max(cornice, _parola(et, testo, formule)))
 }
 #let b-risultati(..r) = _bl(1.2em, 1.2em, width: 100%, layout(s => {
   let r = r.pos()
   let vuoto = 18pt
-  let misure = r.map(x => _ris-misure(x.at(0), x.at(1), x.at(2)))
+  let misure = r.map(x => _ris-misure(x.at(0), x.at(1), x.at(2), colore: x.at(3)))
   let netto = s.width - vuoto * (r.len() - 1)
   let scelta = range(3).find(k => misure.map(m => m.at(k)).sum() <= netto)
   if scelta == none { for x in r { b-risultato(..x) } } else {
@@ -453,7 +484,7 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
 // tre misure (nome a destra, nome sotto, nome sotto a capo): si usa la prima con cui la fila sta su meno righe.
 // Un testo che a tutta pagina sta su una riga non viene spezzato per affiancargli qualcosa.
 // Freccia verso sinistra all'inizio di un testo (anche dentro un colore): punta al blocco che gli sta a sinistra.
-#let _rx-freccia-sinistra = regex("^(\\s*#(?:rosso|blu|verde)\\[)?(\\s*)(⇐|⟸|←|⟵|\\$\\s*arrow\\.l(?:\\.double)?(?:\\.long)?\\s*\\$|\\$\\s*<==?\\s*\\$|\\$\\s*<--?\\s*\\$)")
+#let _rx-freccia-sinistra = regex("^(\\s*#(?:rosso|blu|verde|nero)\\[)?(\\s*)(⇐|⟸|←|⟵|\\$\\s*arrow\\.l(?:\\.double)?(?:\\.long)?\\s*\\$|\\$\\s*<==?\\s*\\$|\\$\\s*<--?\\s*\\$)")
 #let _freccia-sinistra(testo) = testo.text.match(_rx-freccia-sinistra)
 #let _punta-su(testo) = {
   let m = _freccia-sinistra(testo)
@@ -461,21 +492,35 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   let su = if f.contains("=") or f.contains("double") or f in ("⇐", "⟸") { "⇑" } else { "↑" }
   raw(testo.text.slice(0, m.start) + (if m.captures.at(0) == none { "" } else { m.captures.at(0) }) + m.captures.at(1) + su + testo.text.slice(m.end))
 }
-#let _fila-misura(tipo, a, W) = {
-  if tipo == "risultato" { return (_ris-misure(a.at(0), a.at(1), a.at(2)), true) }
+// Codice delle formule di un blocco, per riconoscere una graffa che si chiude a destra (rcases, delim: "}").
+#let _codice-formule(formule) = formule.map(f => if type(f) == dictionary {
+  f.righe.map(r => r.map(p => p.at(1).text).join(" ", default: "")).join(" ", default: "") } else { f.text }).join(" ", default: "")
+#let _graffa-destra(pezzo) = {
+  let c = _codice-formule(pezzo.last().at(2))
+  c.contains("rcases(") or c.contains("reverse: true") or c.match(regex("delim:\\s*\\(?\\s*(none\\s*,\\s*)?\"\\}\"")) != none
+}
+// Misure di un blocco nella fila: (tre larghezze minime, larghezza fissa?, larghezza naturale su una riga).
+// `indicato`: il blocco a sinistra gli punta contro con una graffa chiusa; come con la freccia, il testo gli resta
+// accanto e va a capo piuttosto che finire sotto.
+#let _fila-misura(tipo, a, W, indicato: false) = {
+  if tipo == "risultato" { let m = _ris-misure(a.at(0), a.at(1), a.at(2), colore: a.at(3)); return (m, true, m.first()) }
   let formule = a.at(2).map(_larga).fold(0pt, calc.max)
-  if tipo == "formula" and not _pieno(a.at(0)) and not _pieno(a.at(1)) { return ((formule + 4pt,) * 3, true) }
-  let rientro = if tipo in ("nota", "definizione") { 24pt } else if tipo == "punto" { 18pt } else { 0pt }
+  if tipo == "formula" and not _pieno(a.at(0)) and not _pieno(a.at(1)) { return ((formule + 4pt,) * 3, true, formule + 4pt) }
+  let rientro = if tipo in ("nota", "definizione") { 24pt } else if tipo == "punto" { 12pt } else { 0pt }
   let riga = if _pieno(a.at(1)) { measure({ if tipo == "nota" { set text(size: 10pt) }; _t(a.at(1)) }).width + rientro + 2pt } else { 0pt }
-  // Un testo che indica con la freccia il blocco alla sua sinistra deve stargli accanto: può andare a capo.
-  let corto = riga > 0pt and riga <= W and _freccia-sinistra(a.at(1)) == none
-  let minimo = calc.max(formule + rientro, if corto { riga } else { 0.3 * W })
-  ((minimo,) * 3, false)
+  // Un testo breve (fino a mezza pagina) non si spezza per stare accanto a qualcosa: va sotto. Un testo più lungo può
+  // andare a capo, fino a metà della sua lunghezza. Un testo che indica con la freccia il blocco alla sua sinistra, o a
+  // cui punta una graffa, deve stargli accanto: può andare a capo quanto serve.
+  let corto = riga > 0pt and riga <= 0.5 * W and _freccia-sinistra(a.at(1)) == none and not indicato
+  let lungo = riga > 0.5 * W and _freccia-sinistra(a.at(1)) == none and not indicato
+  let minimo = calc.max(formule + rientro, if corto { riga } else if lungo { calc.max(0.5 * calc.min(riga, W), 0.3 * W) }
+    else if riga == 0pt { 0.3 * W } else { calc.min(0.3 * W, riga) })
+  ((minimo,) * 3, false, calc.max(minimo, riga, formule + rientro))
 }
 #let b-fila(..pezzi) = _bl(0.9em, 0.9em, width: 100%, layout(s => {
   let p = pezzi.pos()
   let vuoto = 16pt
-  let mis = p.map(((t, a)) => _fila-misura(t, a, s.width))
+  let mis = p.enumerate().map(((i, (t, a))) => _fila-misura(t, a, s.width, indicato: i > 0 and _graffa-destra(p.at(i - 1))))
   // Righe di blocchi consecutivi che stanno affiancati, con le misure k.
   let dividi(k) = {
     let (righe, cur) = ((), ())
@@ -496,9 +541,16 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
   for r in dividi(k) {
     if r.len() == 1 { blocco(r.first(), primo: true); continue }
     let minimi = r.map(j => mis.at(j).first().at(k))
-    let flessibili = r.filter(j => not mis.at(j).last()).len()
+    // Una riga che comincia con del testo ("... con" + formula) si legge da sinistra: ogni blocco ha la sua larghezza
+    // naturale, uno subito dopo l'altro, senza vuoti in mezzo.
+    let naturali = r.map(j => calc.max(mis.at(j).last(), mis.at(j).first().at(k)))
+    if not mis.at(r.first()).at(1) and naturali.sum() + 12pt * (r.len() - 1) <= s.width {
+      grid(columns: naturali, column-gutter: 12pt, align: left + horizon, ..r.enumerate().map(((i, j)) => blocco(j, primo: i == 0)))
+      continue
+    }
+    let flessibili = r.filter(j => not mis.at(j).at(1)).len()
     let extra = s.width - vuoto * (r.len() - 1) - minimi.sum()
-    let celle = r.map(j => { let m = mis.at(j).first().at(k); if flessibili == 0 { m + extra / r.len() } else if mis.at(j).last() { m } else { m + extra / flessibili } })
+    let celle = r.map(j => { let m = mis.at(j).first().at(k); if flessibili == 0 { m + extra / r.len() } else if mis.at(j).at(1) { m } else { m + extra / flessibili } })
     grid(columns: celle, column-gutter: vuoto, align: horizon, ..r.enumerate().map(((i, j)) => blocco(j, primo: i == 0)))
   }
 }))
@@ -580,18 +632,18 @@ INTESTAZIONE = r"""#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom:
     }
     let colonna = 8mm
     let pagina(m, peso) = text(weight: peso, fill: colore-titoli, str(counter(page).at(m.location()).first()))
+    // Puntini di guida dal titolo al numero di pagina, per capitoli e sottocapitoli.
+    let guida = box(width: 1fr, repeat(gap: 0.45em, text(weight: 300, fill: _chiaro)[.]))
     for (i, m) in voci.enumerate() {
       let v = m.value
       let doppio = v.livello == 1 and capitoli.filter(t => t == v.titolo.text.trim()).len() > 1
       let titolo = { _t(v.titolo); if doppio and v.nota != none and _pieno(v.nota) [ #_t(v.nota)] }
       let riga = if v.livello == 1 {
         set text(size: 12pt, weight: 500, fill: _nero)
-        grid(columns: (colonna, 1fr, auto), column-gutter: (2mm, 5mm), align: (left + top, left + top, right + bottom),
-          numero(m), titolo, pagina(m, 500))
+        grid(columns: (colonna, 1fr), column-gutter: 2mm, numero(m), [#titolo #guida #pagina(m, 500)])
       } else {
         set text(size: 11pt, weight: 300, fill: _scuro)
-        pad(left: colonna, grid(columns: (11mm, 1fr), numero(m),
-          [#titolo #box(width: 1fr, repeat(gap: 0.45em, text(fill: _chiaro)[.])) #pagina(m, 300)]))
+        pad(left: colonna, grid(columns: (11mm, 1fr), numero(m), [#titolo #guida #pagina(m, 300)]))
       }
       block(above: if i == 0 { 0pt } else if v.livello == 1 { 6mm } else { 2.6mm }, below: 0pt, breakable: false,
         link(m.location(), riga))
@@ -648,12 +700,19 @@ def regole_compattezza(livello):
             f"#show math.equation.where(block: true): set block(above: {0.9 * k:.3f}em, below: {0.9 * k:.3f}em)\n")
 
 
+# Compilazioni Typst contemporanee: sono il lavoro del PC (le pagine in parallelo per il resto aspettano Gemini).
+# Più processi dei core non vanno più veloci, si rubano solo il processore a vicenda.
+MAX_TYPST_PARALLELI = os.cpu_count() or 4
+_typst = threading.BoundedSemaphore(MAX_TYPST_PARALLELI)
+
+
 def compila(cartella, nome_typ):
     """Compila `nome_typ` dentro `cartella`. Restituisce (riuscito, output di Typst)."""
-    r = subprocess.run(
-        ["typst", "compile", "--font-path", str(CARTELLA_FONT), nome_typ],
-        cwd=cartella, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    with _typst:
+        r = subprocess.run(
+            ["typst", "compile", "--font-path", str(CARTELLA_FONT), nome_typ],
+            cwd=cartella, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
     return r.returncode == 0, ((r.stderr or "") + (r.stdout or "")).strip()
 
 
@@ -662,10 +721,11 @@ def fogli_appunti(cartella, nome_typ):
 
     None se Typst non riesce a leggerli. L'ultima pagina non ha il segno di fine (fine = None).
     """
-    r = subprocess.run(
-        ["typst", "query", "--font-path", str(CARTELLA_FONT), nome_typ, "<pagina-appunti>", "--field", "value"],
-        cwd=cartella, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    with _typst:
+        r = subprocess.run(
+            ["typst", "query", "--font-path", str(CARTELLA_FONT), nome_typ, "<pagina-appunti>", "--field", "value"],
+            cwd=cartella, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
     if r.returncode:
         return None
     try:

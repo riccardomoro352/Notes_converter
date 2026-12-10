@@ -12,5 +12,19 @@
         "descrizione": "osso(...) -> rosso(...)",
         "verifica": "risolve 2 caso/i del log e non tocca codice valido",
         "aggiunta": "2026-12-08T18:20:16"
+    },
+    {
+        "pattern": "(?<![\\w.])longrightarrow\\b",
+        "sostituzione": "-->",
+        "descrizione": "longrightarrow -> -->",
+        "verifica": "risolve 4 caso/i del log e non tocca codice valido",
+        "aggiunta": "2026-12-10T12:40:25"
+    },
+    {
+        "pattern": "(?<![\\w.])direct\\.plus\\b",
+        "sostituzione": "plus.circle",
+        "descrizione": "direct.plus -> plus.circle",
+        "verifica": "risolve 1 caso/i del log e non tocca codice valido",
+        "aggiunta": "2026-12-10T12:40:43"
     }
 ]

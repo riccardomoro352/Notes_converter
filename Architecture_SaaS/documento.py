@@ -9,7 +9,7 @@ import re
 import unicodedata
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from correzioni_typst import GRECHE, normalizza_corpo
 
@@ -37,6 +37,9 @@ class Blocco(BaseModel):
     disegno: int               # solo tipo "disegno": numero del disegno, altrimenti 0
     accanto_a: int             # numero del disegno che negli appunti sta di fianco a questo blocco, altrimenti 0
     a_destra: bool             # negli appunti sta a destra del blocco precedente, alla stessa altezza
+    # Deciso dal programma, non da Gemini (fuori dallo schema): dove sta il testo di un risultato rispetto alla cornice
+    # secondo le posizioni delle righe di Mathpix ("sopra", "sotto", "lato"); "" = lo decide il template.
+    _posto_testo: str = PrivateAttr(default="")
 
     def vuoto(self):
         return not (self.testo.strip() or any(f.strip() for f in self.formule) or self.disegno
@@ -92,22 +95,54 @@ def _frecce_lunghe(t):
     return re.sub(r"<-{3,}", "<--", t)
 
 
+# Sigle in maiuscolo dentro una formula (SO(1,3), SU(2), LIE, QED): in Typst più lettere attaccate sono un nome di
+# variabile, che non esiste. Tra virgolette restano dritte, come vanno scritte. Le doppie (RR, NN, ZZ...) sono i
+# simboli a doppio tratto di Typst e restano come sono.
+_RX_SIGLA = re.compile(r"(?<![A-Za-z0-9.#\"])([A-Z]{2,})(?![\w.\"])")
+
+
+def _testo_in_formula(codice):
+    """Posizioni di testo dentro la formula: stringhe e contenuti `#blu[...]`, dove le parole sono già testo."""
+    dentro, stringa, livelli = [False] * len(codice), False, []
+    for i, c in enumerate(codice):
+        if c == '"' and (i == 0 or codice[i - 1] != "\\"):
+            stringa = not stringa
+        elif not stringa and c == "[":
+            m = re.search(r"#\w+$", codice[:i])
+            livelli.append(bool(m) or (livelli[-1] if livelli else False))
+        elif not stringa and c == "]" and livelli:
+            livelli.pop()
+        dentro[i] = stringa or c == '"' or bool(livelli and livelli[-1])
+    return dentro
+
+
+def _sigle(codice):
+    dentro = _testo_in_formula(codice)
+
+    def sigla(m):
+        s = m.group(1)
+        if dentro[m.start()] or (len(s) == 2 and s[0] == s[1]):
+            return s
+        return f'"{s}"'
+    return _RX_SIGLA.sub(sigla, codice)
+
+
 def _matematica(codice):
     codice = _frecce_lunghe(codice)
     pezzi = _RX_STRINGA.split(codice)  # le parole tra virgolette non si toccano
-    codice = "".join(p if i % 2 else _RX_ARGOMENTO.sub(r"\1 ", p) for i, p in enumerate(pezzi))
+    codice = _sigle("".join(p if i % 2 else _RX_ARGOMENTO.sub(r"\1 ", p) for i, p in enumerate(pezzi)))
     codice = normalizza_corpo(codice).replace("`", "'").replace("//", r"\/\/")
-    codice = re.sub(r"#(rosso|blu|verde)\[\$(.*?)\$\]", r"\1(\2)", codice)
+    codice = re.sub(r"#(rosso|blu|verde|nero)\[\$(.*?)\$\]", r"\1(\2)", codice)
     # `#blu(Delta)` dentro una formula leggerebbe l'argomento come codice (Delta sconosciuto): senza # resta matematica.
-    codice = re.sub(r"#(rosso|blu|verde)\(", r"\1(", codice)
-    codice = re.sub(r'#(rosso|blu|verde)\["([^"]*)"\]', r'\1("\2")', codice)
+    codice = re.sub(r"#(rosso|blu|verde|nero)\(", r"\1(", codice)
+    codice = re.sub(r'#(rosso|blu|verde|nero)\["([^"]*)"\]', r'\1("\2")', codice)
     return _parentesi_matrice(codice)
 
 
 # Parentesi quadre scritte a parte attorno a una matrice: `\[ mat(...) \]` o `blu(\[) mat(...) blu(\])`. Typst
 # disegnerebbe due coppie di parentesi (quelle tonde della matrice e quadre basse): sono il delimitatore della matrice.
-_RX_QUADRA_APERTA = re.compile(r"(?:(?<![\w.])(?:rosso|blu|verde)\(\s*\\\[\s*\)|\\\[)\s*(?=mat\()")
-_RX_QUADRA_CHIUSA = re.compile(r"\s*(?:(?<![\w.])(?:rosso|blu|verde)\(\s*\\\]\s*\)|\\\])")
+_RX_QUADRA_APERTA = re.compile(r"(?:(?<![\w.])(?:rosso|blu|verde|nero)\(\s*\\\[\s*\)|\\\[)\s*(?=mat\()")
+_RX_QUADRA_CHIUSA = re.compile(r"\s*(?:(?<![\w.])(?:rosso|blu|verde|nero)\(\s*\\\]\s*\)|\\\])")
 
 
 def _parentesi_matrice(codice):
@@ -119,6 +154,14 @@ def _parentesi_matrice(codice):
         if not fine or "delim:" in argomenti:
             continue
         codice = codice[:m.start()] + f'mat(delim: "[", {argomenti.strip()})' + codice[fine.end():]
+    # `(mat(...))`: le parentesi tonde sono già quelle della matrice, altrimenti ne escono due coppie.
+    for m in reversed(list(re.finditer(r"(?<![\w.])\(\s*mat\(", codice))):
+        aperta = m.end() - 1
+        chiusa = _chiusura(codice, aperta)
+        fuori = _chiusura(codice, m.start())
+        if chiusa < len(codice) and fuori < len(codice) and not codice[chiusa + 1:fuori].strip() \
+                and "delim:" not in codice[aperta:chiusa]:
+            codice = codice[:m.start()] + codice[m.end() - len("mat("):chiusa + 1] + codice[fuori + 1:]
     return codice
 
 
@@ -128,12 +171,17 @@ def _prosa(testo):
     testo = testo.replace("/*", "\\/\\*").replace("*/", "\\*\\/").replace("//", "\\/\\/")
     testo = re.sub(r"#(?:set|show|import|include)\b(?:[^()$\n]*\([^()]*\))?", "", testo)  # lo stile non si decide qui
     testo = _RX_FRECCE.sub(lambda m: _FRECCE[m.group(0)], _frecce_lunghe(testo))
-    return re.sub(r'#(rosso|blu|verde)\["([^"]*)"\]', r"#\1[\2]", testo)
+    return re.sub(r'#(rosso|blu|verde|nero)\["([^"]*)"\]', r"#\1[\2]", testo)
+
+
+# `#rosso[$*_"LIE"]$`: il $ che chiude la formula finito dopo la parentesi del colore.
+_RX_DOLLARO_FUORI = re.compile(r"#(rosso|blu|verde|nero)\[\$([^$\]]*)\]\$")
 
 
 def normalizza_testo(testo):
     """Prosa con formule in linea: le correzioni matematiche valgono solo dentro $...$."""
-    pezzi = _RX_FORMULA.split(re.sub(r"\s*\n\s*", " ", _escape_json(testo)).strip())
+    testo = _RX_DOLLARO_FUORI.sub(r"#\1[$\2$]", _escape_json(testo))
+    pezzi = _RX_FORMULA.split(re.sub(r"\s*\n\s*", " ", testo).strip())
     testo = "".join(_matematica(p) if i % 2 else _prosa(p) for i, p in enumerate(pezzi))
     # A inizio riga = - + / e "1." diventerebbero titoli o elenchi.
     return re.sub(r"^(?:([=+/-])(?=\s|=)|(\d+)\.(?=\s))",
@@ -164,8 +212,15 @@ def normalizza_formula(formula):
     return _matematica(_a_capo(_escape_json(formula).strip().removeprefix("$").removesuffix("$").strip()))
 
 
+# Un pallino davanti a una formula sola, centrata, resterebbe isolato a sinistra: il blocco diventa una formula.
+# Il pallino resta se nella riga c'è anche del testo, o se è un numero ("1)", "a.").
+PALLINI = ("", "•", "·", "∙", "◦", "▪", "-", "–", "—", "*")
+
+
 def normalizza_blocco(b):
     note = [n.model_copy(update={"testo": normalizza_testo(n.testo)}) for n in b.note_formula]
+    if b.tipo == "punto" and b.etichetta.strip() in PALLINI and not b.testo.strip() and b.formule:
+        b = b.model_copy(update={"tipo": "formula", "etichetta": ""})
     return Blocco(tipo=b.tipo, etichetta=normalizza_testo(b.etichetta), testo=normalizza_testo(b.testo),
                   note_formula=[n for n in note if n.testo or n.segno != "freccia"], cornice=b.cornice,
                   formule=[f for f in map(normalizza_formula, b.formule) if f],
@@ -348,7 +403,7 @@ def _nota_sciolta(n):
 
 def togli_doppioni(blocchi):
     """Via i blocchi il cui testo è già altrove: note collegate a una formula, nomi accanto al proprio risultato."""
-    nudo = lambda t: re.sub(r"#(?:rosso|blu|verde)\b|[\W_]", "", t).lower()
+    nudo = lambda t: re.sub(r"#(?:rosso|blu|verde|nero)\b|[\W_]", "", t).lower()
     collegate = {nudo(n.testo) for b in blocchi for n in b.note_formula if n.numero not in note_scollegate(b)}
     restano = []
     for i, b in enumerate(blocchi):
@@ -369,6 +424,17 @@ def togli_doppioni(blocchi):
             if len(b.contenuto()) > len(prima.contenuto()):
                 restano[uguale] = b.model_copy(update={"a_destra": prima.a_destra, "accanto_a": prima.accanto_a})
             continue
+        # Formule ripetute in un blocco a sé subito dopo il testo che le introduce: restano una volta sola. Si tiene il
+        # blocco con le sole formule, che può avere a destra il suo commento; il testo prima resta senza.
+        prima = restano[-1] if restano else None
+        if prima and b.formule and not (b.testo.strip() or b.etichetta.strip() or b.note_formula) \
+                and len(nudo("".join(b.formule))) >= MIN_DOPPIONE \
+                and {nudo(f) for f in b.formule} <= {nudo(f) for f in prima.formule}:
+            if prima.testo.strip() and not prima.note_formula:
+                restano[-1] = prima.model_copy(update={"formule": [f for f in prima.formule
+                                                                    if nudo(f) not in {nudo(g) for g in b.formule}]})
+            else:
+                continue
         restano.append(b)
     return restano
 
@@ -404,13 +470,35 @@ def _argomenti(codice, comando):
     return codice[len(testa):-1]
 
 
+def _separa_per_fila(blocchi):
+    """Un testo seguito da formule, con un blocco a destra: negli appunti quel blocco sta accanto all'ultima formula
+    (la nota di lato a un sistema, il riquadro dopo la graffa), non accanto al testo che le introduce. Il testo e le
+    formule prima restano a tutta pagina; l'ultima formula, con le sue note, va in fila con il blocco di destra."""
+    nuovi = []
+    for i, b in enumerate(blocchi):
+        dopo = blocchi[i + 1] if i + 1 < len(blocchi) else None
+        if not (dopo and dopo.a_destra and dopo.tipo in AFFIANCABILI and b.tipo in ("paragrafo", "punto")
+                and b.testo.strip() and b.formule and not b.accanto_a):
+            nuovi.append(b)
+            continue
+        ultima = b.formule[-1]
+        sue = {int(m.group(1)) for m in _RX_ANNOTA.finditer(ultima)}
+        nuovi.append(b.model_copy(update={"formule": b.formule[:-1],
+                                          "note_formula": [n for n in b.note_formula if n.numero not in sue]}))
+        nuovi.append(b.model_copy(update={"tipo": "formula", "etichetta": "", "testo": "", "formule": [ultima],
+                                          "note_formula": [n for n in b.note_formula if n.numero in sue],
+                                          "a_destra": False}))
+    return nuovi
+
+
 def rendi_blocchi(blocchi, riquadri, rendi):
     """Codice di tutti i blocchi. I disegni laterali vengono messi di fianco ai blocchi che li richiamano.
 
     riquadri: {numero: (centro x, larghezza)} in frazione della pagina; rendi: blocco -> codice Typst.
     """
+    blocchi = _separa_per_fila(blocchi)
     disegni = {b.disegno: b for b in blocchi if b.tipo == "disegno"}
-    ammessi = {n for n in disegni if n in riquadri and riquadri[n][1] <= MAX_LARGHEZZA_AFFIANCO}
+    ammessi ={n for n in disegni if n in riquadri and riquadri[n][1] <= MAX_LARGHEZZA_AFFIANCO}
     legame = [b.accanto_a if b.accanto_a in ammessi else 0 for b in blocchi]
     affiancati = set(legame) - {0}
     resto = [(b, n) for b, n in zip(blocchi, legame) if not (b.tipo == "disegno" and b.disegno in affiancati)]
@@ -472,7 +560,8 @@ def _comando(b, et, testo, formule, grafici):
         file = f'"{grafici[b.disegno].name}"' if b.disegno in grafici else "none"
         return f"#b-disegno({file}, {et}, {testo}, {formule})"
     if b.tipo == "risultato":
-        return f'#b-risultato({et}, {testo}, {formule}, "{"nero" if b.cornice == "nessuna" else b.cornice}")'
+        colore = "nero" if b.cornice == "nessuna" else b.cornice
+        return f'#b-risultato({et}, {testo}, {formule}, "{colore}{"/" + b._posto_testo if b._posto_testo else ""}")'
     if b.tipo == "titolo":
         return f'#b-titolo({et}, {testo}, {formule}, breve: "{titolo_breve(b.testo)}")'
     tipo = "paragrafo" if b.tipo == "tabella" else b.tipo

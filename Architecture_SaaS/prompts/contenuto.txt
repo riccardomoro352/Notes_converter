@@ -32,6 +32,7 @@ la fa il programma: tu non decidi posizioni, colonne, spazi o dimensioni, e non 
    - sottotitolo: come titolo, per una parte dell'argomento (es. "PROBLEMI DI KLEIN-GORDON" sotto "RELATIVISTIC MQ").
    - paragrafo: `testo`, poi in `formule` le formule in evidenza che lo concludono.
    - punto: una voce di elenco. `testo`, poi `formule`. `etichetta` = il numero se è numerato ("1)"), altrimenti "".
+     Un pallino seguito SOLO da una formula (nessuna parola sulla riga) non è un punto: è un blocco "formula".
    - formula: solo `formule`, quando non c'è testo che le introduce.
    - risultato: contenuto racchiuso in un rettangolo (vedi SKILL: RISULTATI INCORNICIATI). `testo` e/o `formule`;
      `etichetta` = il nome, se c'è; `cornice` = il colore del rettangolo.
@@ -64,8 +65,16 @@ COME SI SCRIVONO I CAMPI
 - Colori della penna (vedi SKILL: COLORI): `#rosso[...]`, `#blu[...]`, `#verde[...]` nel testo; `rosso(...)`, `blu(...)`, `verde(...)` in una formula.
 - Barra di Feynman (∂̸, p̸, A̸): `slash(partial)`, `slash(p)`. Graffa a DESTRA di un sistema (`}` che raccoglie le
   righe a sinistra): `rcases(riga 1, riga 2)`; graffa a sinistra: `cases(...)`. Guarda da che parte sta la graffa.
+  Una biforcazione (un simbolo da cui partono due frecce, ↗ e ↘, verso due righe) è `cases(arrow.tr ..., arrow.br ...)`,
+  mai `mat(delim: #none, ...)`; dentro `cases` le righe si allineano con `&`.
 - Simboli scritti a mano: ≷ (maggiore sopra minore) = `gt.lt`, ≶ = `lt.gt`, ≱ = `gt.eq.not`; il fulmine a zig-zag
-  della contraddizione è ↯ (mai l'emoji ⚡); ∄ = `exists.not`.
+  della contraddizione è ↯ (mai l'emoji ⚡); ∄ = `exists.not`. Prodotti e somme cerchiati: ⊗ = `times.o`,
+  ⊕ = `plus.o`, ⊙ = `dot.o` (mai `.circle`, `otimes`, `direct.plus`); prodotto semidiretto ⋉ = `times.l`, ⋊ = `times.r`;
+  composizione ∘ = `compose` solo se il cerchio è vuoto, senza croce dentro.
+- Sigle in maiuscolo dentro una formula tra virgolette: `"SO"(1, 3)`, `"SU"(2)`, `ast_"LIE"` (in Typst lettere
+  attaccate sono un nome sconosciuto). Frecce come `-->` o `arrow.r.long`, mai `longrightarrow`.
+- Righe di formule scritte una sotto l'altra con lo stesso inizio a sinistra (es. due commutatori) vanno nella stessa
+  voce, separate da ` \ `: il programma le fa partire dallo stesso punto, come negli appunti.
 - Parentesi alte che racchiudono più righe (un elenco di condizioni, una matrice): sono il delimitatore della matrice,
   `mat(delim: "[", riga 1; riga 2; ...)`, mai parentesi a parte prima e dopo `mat(...)`.
 - Matrici: ogni elemento nella sua riga E nella sua colonna, come nella foto. Una matrice 4×4 diagonale ha 4 colonne

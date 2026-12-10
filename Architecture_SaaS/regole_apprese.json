@@ -72,7 +72,7 @@
             "unknown variable: eval",
             "valutato("
         ],
-        "generale": false,
+        "generale": true,
         "creata": "2026-12-08T18:20:16"
     },
     {
@@ -84,5 +84,38 @@
         ],
         "generale": false,
         "creata": "2026-12-08T18:20:16"
+    },
+    {
+        "testo": "Nelle formule matematiche racchiudi sempre i nomi dei gruppi di Lie come SO e SU tra virgolette doppie (es. `\"SO\"(1,3)`, `\"SU\"(2)`), altrimenti Typst le interpreta come variabili sconosciute.",
+        "parole_chiave": [
+            "SO(",
+            "SU(",
+            "unknown variable: SO",
+            "unknown variable: SU"
+        ],
+        "generale": false,
+        "creata": "2026-12-10T12:40:25"
+    },
+    {
+        "testo": "Non inventare funzioni inesistenti come `sottolineatura_rossa`: per sottolineare usa la funzione nativa `underline(...)` e applica il colore con `rosso(...)` nelle formule (es. `rosso(underline(...))`) oppure `#rosso[#underline[...]]` nel testo.",
+        "parole_chiave": [
+            "sottolineatura_rossa",
+            "unknown variable: sottolineatura_rossa",
+            "underline("
+        ],
+        "generale": false,
+        "creata": "2026-12-10T12:40:25"
+    },
+    {
+        "testo": "Evita errori di sintassi da delimitatori aperti o non bilanciati (`unclosed delimiter`): 1) Nelle formule matematiche usa l'escape per le parentesi quadre passate come argomento a funzioni di colore (es. `blu(\\[)` e `blu(\\])`), altrimenti Typst le interpreta come blocchi di markup. 2) Non inserire blocchi markup con cancelletto `#rosso[...]` dentro formule `$ ... $`, usa la sintassi matematica `rosso(...)`. 3) Quando racchiudi formule dentro blocchi di colore nel testo, chiudi sempre prima i dollari e poi la parentesi quadra (es. `#rosso[$formula$]`, mai `#rosso[$formula]$`).",
+        "parole_chiave": [
+            "unclosed delimiter",
+            "blu([",
+            "blu(]",
+            "#rosso[$",
+            "rosso("
+        ],
+        "generale": false,
+        "creata": "2026-12-10T12:40:25"
     }
 ]

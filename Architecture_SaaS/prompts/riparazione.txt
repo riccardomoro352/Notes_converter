@@ -11,5 +11,7 @@ matematico Typst, senza $), note_formula, cornice, tabella, disegno, accanto_a, 
   con lo stesso numero e attorno allo stesso pezzo. Dentro `annota` le parentesi devono essere bilanciate.
 - Nelle formule le parole vanno tra virgolette. Nel testo i caratteri speciali letterali (# $ * _ @ < [ ]) vanno
   preceduti da \ e le parentesi quadre devono essere bilanciate.
+- Un simbolo sconosciuto va sostituito con lo STESSO simbolo in Typst 0.15, mai con uno simile: ⊗ `times.o`,
+  ⊕ `plus.o`, ⊙ `dot.o` (il modificatore `.circle` non esiste più), ⋉ `times.l`, ⋊ `times.r`, ⟶ `arrow.r.long`.
 - Vietato ogni comando di layout (grid, box, align, place, text...).
 - Potresti ricevere regole apprese e riparazioni passate di errori simili (PRIMA/DOPO): usale come riferimento.
